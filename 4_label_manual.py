@@ -1,12 +1,5 @@
 """
-Herramienta de etiquetado manual para granos mezclados.
-
-Permite:
-- abrir imagenes desde una carpeta
-- dibujar varias cajas por imagen
-- asignar la clase a cada grano
-- guardar etiquetas en formato YOLO
-- exportar recortes por clase para seguir entrenando un clasificador
+Herramienta de etiquetado manual para granos mezclados de Café.
 
 Uso:
     python 4_label_manual.py
@@ -26,16 +19,31 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+import detector_ia
+
 CLASES = ["sano", "con_broca", "coco"]
 COLORES = {
-    "sano": "#2ecc71",
-    "con_broca": "#e74c3c",
-    "coco": "#bdc3c7",
+    "sano": "#5b8c5a",       # Verde Oliva Muted
+    "con_broca": "#c9784a",  # Terracota/Rojo Muted
+    "coco": "#e0c27a",       # Dorado Muted
 }
 EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 TAM_RECORTE = 224
 MIN_LADO_CAJA = 8
 PADDING_RECORTE = 0.1
+ZOOM_STEP = 1.25
+ZOOM_MIN = 0.25
+ZOOM_MAX = 8.0
+APP_BG = "#f4eee2"
+TOP_BG = "#264638"
+SIDE_BG = "#e5d8c3"
+SIDE_CARD = "#f8f2e8"
+TEXT_MAIN = "#2f241d"
+TEXT_SOFT = "#6a5a4d"
+CANVAS_BG = "#d7ddcf"
+BTN_PRIMARY = "#1f6f5f"
+BTN_SECONDARY = "#a66a3f"
+BTN_MUTED = "#7d8c73"
 
 
 @dataclass
@@ -60,7 +68,7 @@ def redimensionar_cuadrado(img: np.ndarray, tam: int = TAM_RECORTE) -> np.ndarra
     lienzo = np.full((tam, tam, 3), 255, dtype=np.uint8)
     y_off = (tam - nuevo_h) // 2
     x_off = (tam - nuevo_w) // 2
-    lienzo[y_off : y_off + nuevo_h, x_off : x_off + nuevo_w] = redim
+    lienzo[y_off:y_off + nuevo_h, x_off:x_off + nuevo_w] = redim
     return lienzo
 
 
@@ -92,9 +100,7 @@ def recorte_rotado_desde_caja(img: np.ndarray, x1: int, y1: int, x2: int, y2: in
 
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    _, thresh = cv2.threshold(
-        blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
-    )
+    _, thresh = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
     kernel = np.ones((3, 3), np.uint8)
     thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=1)
@@ -106,7 +112,7 @@ def recorte_rotado_desde_caja(img: np.ndarray, x1: int, y1: int, x2: int, y2: in
 
     centro_roi = np.array([roi.shape[1] / 2.0, roi.shape[0] / 2.0], dtype=np.float32)
 
-    def puntaje_contorno(cnt):
+    def puntaje(cnt):
         area = cv2.contourArea(cnt)
         if area <= 0:
             return -1e9
@@ -115,12 +121,12 @@ def recorte_rotado_desde_caja(img: np.ndarray, x1: int, y1: int, x2: int, y2: in
         dist = np.linalg.norm(centro - centro_roi)
         return area - dist * 4.0
 
-    cnt = max(contornos, key=puntaje_contorno)
+    cnt = max(contornos, key=puntaje)
     if len(cnt) < 5:
         return roi
 
     rect = cv2.minAreaRect(cnt)
-    (cx, cy), (rw, rh), _ = rect
+    (_, _), (rw, rh), _ = rect
     if rw < 2 or rh < 2:
         return roi
 
@@ -128,17 +134,11 @@ def recorte_rotado_desde_caja(img: np.ndarray, x1: int, y1: int, x2: int, y2: in
     box = ordenar_puntos(box)
     ancho = max(1, int(round(max(rw, rh))))
     alto = max(1, int(round(min(rw, rh))))
-
-    destino = np.array(
-        [[0, 0], [ancho - 1, 0], [ancho - 1, alto - 1], [0, alto - 1]],
-        dtype=np.float32,
-    )
+    destino = np.array([[0, 0], [ancho - 1, 0], [ancho - 1, alto - 1], [0, alto - 1]], dtype=np.float32)
     matriz = cv2.getPerspectiveTransform(box.astype(np.float32), destino)
     warp = cv2.warpPerspective(roi, matriz, (ancho, alto), borderValue=(255, 255, 255))
-
     if warp.shape[0] > warp.shape[1]:
         warp = cv2.rotate(warp, cv2.ROTATE_90_CLOCKWISE)
-
     return warp
 
 
@@ -151,10 +151,10 @@ def listar_imagenes(base_dir: Path) -> list[Path]:
 class AppEtiquetado(tk.Tk):
     def __init__(self, input_dir: Path, output_dir: Path):
         super().__init__()
-        self.title("Etiquetado Manual de Granos")
-        self.geometry("1350x860")
-        self.minsize(1100, 760)
-        self.configure(bg="#18212b")
+        self.title("Mesa de Etiquetado de Café ✂️")
+        self.geometry("1380x860")
+        self.minsize(1180, 760)
+        self.configure(bg=APP_BG)
 
         self.input_dir = input_dir
         self.output_dir = output_dir
@@ -167,7 +167,14 @@ class AppEtiquetado(tk.Tk):
         for clase in CLASES:
             (self.crops_out / clase).mkdir(parents=True, exist_ok=True)
 
-        self.lista_imagenes = []
+        try:
+            self.modelos_ia, self.ia_mode = detector_ia.cargar_modelo()
+            print(f"Modelo IA cargado en modo: {self.ia_mode}")
+        except Exception as e:
+            print(f"No se pudo cargar el modelo IA: {e}")
+            self.modelos_ia = None
+
+        self.lista_imagenes: list[Path] = []
         self.total_en_carpeta = 0
         self.total_pendientes = 0
         self.indice_actual = 0
@@ -176,6 +183,8 @@ class AppEtiquetado(tk.Tk):
         self.img_tk = None
         self.ruta_actual: Path | None = None
         self.escala = 1.0
+        self.escala_base = 1.0
+        self.zoom_factor = 1.0
         self.anotaciones: list[Anotacion] = []
         self.cache_anotaciones: dict[Path, list[Anotacion]] = {}
         self.rect_temp = None
@@ -183,6 +192,7 @@ class AppEtiquetado(tk.Tk):
         self.start_y = None
         self.cur_x = None
         self.cur_y = None
+        self.seleccion_idx: int | None = None
 
         self._crear_ui()
         self._abrir_carpeta_inicial()
@@ -198,207 +208,145 @@ class AppEtiquetado(tk.Tk):
         self.bind("<space>", lambda e: self._siguiente())
         self.bind("<Left>", lambda e: self._anterior())
         self.bind("<Right>", lambda e: self._siguiente())
+        self.bind("+", lambda e: self._ajustar_zoom(ZOOM_STEP))
+        self.bind("-", lambda e: self._ajustar_zoom(1 / ZOOM_STEP))
+        self.bind("0", lambda e: self._reset_zoom())
+        self.bind("<Control-MouseWheel>", self._on_ctrl_mousewheel)
+        self.bind("a", lambda e: self._auto_detectar())
+        self.bind("A", lambda e: self._auto_detectar())
+        self.bind("r", lambda e: self._rotar_imagen())
+        self.bind("R", lambda e: self._rotar_imagen())
 
     def _crear_ui(self):
-        top = tk.Frame(self, bg="#14202c", padx=18, pady=14)
+        top = tk.Frame(self, bg=TOP_BG, padx=28, pady=18)
         top.pack(fill="x")
 
-        self.lbl_titulo = tk.Label(
-            top,
-            text="Etiquetado manual",
-            font=("Segoe UI", 16, "bold"),
-            bg="#14202c",
-            fg="#f5f6fa",
-        )
-        self.lbl_titulo.pack(side="left")
+        marca = tk.Frame(top, bg=TOP_BG)
+        marca.pack(side="left")
+        self.lbl_titulo = tk.Label(marca, text="Cuaderno de Café", font=("Georgia", 20, "bold"), bg=TOP_BG, fg="#f7f3eb")
+        self.lbl_titulo.pack(anchor="w")
+        tk.Label(marca, text="Etiquetado de lotes de cafe y revision visual", font=("Segoe UI", 10), bg=TOP_BG, fg="#d7e3d8").pack(anchor="w")
 
-        self.lbl_estado = tk.Label(
-            top,
-            text="",
-            font=("Segoe UI", 10),
-            bg="#14202c",
-            fg="#cfd8dc",
-        )
-        self.lbl_estado.pack(side="left", padx=18)
+        estado_box = tk.Frame(top, bg="#355848", padx=16, pady=10)
+        estado_box.pack(side="left", padx=24)
+        self.lbl_estado = tk.Label(estado_box, text="", font=("Segoe UI", 10), bg="#355848", fg="#eef4ea")
+        self.lbl_estado.pack(anchor="w")
+        self.lbl_zoom = tk.Label(estado_box, text="Zoom 100%", font=("Segoe UI", 10, "bold"), bg="#355848", fg="#f0c36a")
+        self.lbl_zoom.pack(anchor="w", pady=(4, 0))
 
-        tk.Button(
-            top,
-            text="Abrir carpeta",
-            bg="#f39c12",
-            fg="#111111",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            cursor="hand2",
-            command=self._seleccionar_carpeta,
-        ).pack(side="right")
+        top_actions = tk.Frame(top, bg=TOP_BG)
+        top_actions.pack(side="right")
+        tk.Button(top_actions, text="📂 Abrir Carpeta", bg="#f0c36a", fg="#2f241d", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=self._seleccionar_carpeta).pack(side="left", padx=4)
+        tk.Button(top_actions, text="Guardar hoja", bg=BTN_PRIMARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=lambda: self._guardar_actual(mostrar_mensaje=True)).pack(side="left", padx=4)
+        tk.Button(top_actions, text="Deshacer", bg=BTN_MUTED, fg="white", font=("Segoe UI", 10), relief="flat", cursor="hand2", command=self._deshacer).pack(side="left", padx=4)
+        tk.Button(top_actions, text="🤖 Auto-detectar", bg="#4e9f3d", fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=self._auto_detectar).pack(side="left", padx=4)
+        tk.Button(top_actions, text="🔄 Rotar", bg=BTN_SECONDARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=self._rotar_imagen).pack(side="left", padx=4)
+        tk.Button(top_actions, text="⚙️", bg=TOP_BG, fg="#d7e3d8", font=("Segoe UI", 10), relief="flat", cursor="hand2", command=self._configurar_salida_manual).pack(side="left", padx=4)
 
-        layout = tk.Frame(self, bg="#18212b")
-        layout.pack(fill="both", expand=True, padx=14, pady=14)
+        body = tk.Frame(self, bg=APP_BG)
+        body.pack(fill="both", expand=True, padx=16, pady=(10, 12))
 
-        lateral = tk.Frame(layout, width=310, bg="#101820")
-        lateral.pack(side="left", fill="y", padx=(0, 14))
-        lateral.pack_propagate(False)
+        centro = tk.Frame(body, bg=APP_BG)
+        centro.pack(fill="both", expand=True)
 
-        titulo_clase = tk.Label(
-            lateral,
-            text="Clase actual",
-            font=("Segoe UI", 12, "bold"),
-            bg="#101820",
-            fg="#f5f6fa",
-        )
-        titulo_clase.pack(anchor="w", padx=16, pady=(18, 10))
+        self.scroll_y = tk.Scrollbar(centro, orient="vertical")
+        self.scroll_y.pack(side="right", fill="y")
+        self.scroll_x = tk.Scrollbar(centro, orient="horizontal")
+        self.scroll_x.pack(side="bottom", fill="x")
 
-        self.lbl_clase = tk.Label(
-            lateral,
-            text="SANO",
-            font=("Segoe UI", 18, "bold"),
-            bg="#101820",
-            fg=COLORES[self.clase_actual],
-        )
-        self.lbl_clase.pack(anchor="w", padx=16)
-
-        tk.Label(
-            lateral,
-            text="Atajos:\n1 = sano\n2 = con_broca\n3 = coco\nCtrl+S = guardar\nSupr = deshacer\nEspacio = siguiente",
-            justify="left",
-            font=("Segoe UI", 10),
-            bg="#101820",
-            fg="#b0bec5",
-        ).pack(anchor="w", padx=16, pady=(14, 18))
-
-        self.lbl_carpeta = tk.Label(
-            lateral,
-            text="Carpeta: -",
-            justify="left",
-            wraplength=270,
-            font=("Segoe UI", 9),
-            bg="#101820",
-            fg="#8fa3ad",
-        )
-        self.lbl_carpeta.pack(anchor="w", padx=16, pady=(0, 14))
-
-        self.btns_clase = {}
-        for clase in CLASES:
-            btn = tk.Button(
-                lateral,
-                text=clase.upper(),
-                bg=COLORES[clase],
-                fg="#0b0f14",
-                font=("Segoe UI", 11, "bold"),
-                relief="flat",
-                cursor="hand2",
-                pady=8,
-                command=lambda c=clase: self._cambiar_clase(c),
-            )
-            btn.pack(fill="x", padx=16, pady=4)
-            self.btns_clase[clase] = btn
-
-        tk.Frame(lateral, bg="#24323e", height=1).pack(fill="x", padx=16, pady=18)
-
-        self.lbl_resumen = tk.Label(
-            lateral,
-            text="0 anotaciones",
-            justify="left",
-            font=("Segoe UI", 10),
-            bg="#101820",
-            fg="#ecf0f1",
-        )
-        self.lbl_resumen.pack(anchor="w", padx=16)
-
-        self.lst_anotaciones = tk.Listbox(
-            lateral,
-            bg="#17232d",
-            fg="#e0e6ea",
-            selectbackground="#2f4858",
-            relief="flat",
-            height=18,
-        )
-        self.lst_anotaciones.pack(fill="both", expand=True, padx=16, pady=(10, 18))
-
-        acciones = tk.Frame(lateral, bg="#101820")
-        acciones.pack(fill="x", padx=16, pady=(0, 18))
-
-        tk.Button(
-            acciones,
-            text="Guardar",
-            bg="#27ae60",
-            fg="white",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            cursor="hand2",
-            command=lambda: self._guardar_actual(mostrar_mensaje=True),
-        ).pack(fill="x", pady=4)
-
-        tk.Button(
-            acciones,
-            text="Deshacer ultima",
-            bg="#7f8c8d",
-            fg="white",
-            font=("Segoe UI", 10),
-            relief="flat",
-            cursor="hand2",
-            command=self._deshacer,
-        ).pack(fill="x", pady=4)
-
-        nav = tk.Frame(acciones, bg="#101820")
-        nav.pack(fill="x", pady=(8, 0))
-
-        tk.Button(
-            nav,
-            text="Anterior",
-            bg="#34495e",
-            fg="white",
-            font=("Segoe UI", 10),
-            relief="flat",
-            cursor="hand2",
-            command=self._anterior,
-        ).pack(side="left", expand=True, fill="x", padx=(0, 4))
-
-        tk.Button(
-            nav,
-            text="Siguiente",
-            bg="#2980b9",
-            fg="white",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            cursor="hand2",
-            command=self._siguiente,
-        ).pack(side="left", expand=True, fill="x", padx=(4, 0))
-
-        centro = tk.Frame(layout, bg="#0d1117")
-        centro.pack(side="left", fill="both", expand=True)
-
-        self.canvas = tk.Canvas(centro, bg="#0d1117", cursor="crosshair", highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(centro, bg=CANVAS_BG, cursor="crosshair", highlightthickness=0)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.canvas.configure(xscrollcommand=self.scroll_x.set, yscrollcommand=self.scroll_y.set)
+        self.scroll_x.config(command=self.canvas.xview)
+        self.scroll_y.config(command=self.canvas.yview)
 
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
 
+        bottom = tk.Frame(self, bg=SIDE_BG, padx=18, pady=14)
+        bottom.pack(fill="x", padx=16, pady=(0, 16))
+
+        left_summary = tk.Frame(bottom, bg=SIDE_BG)
+        left_summary.pack(side="left", fill="both", expand=True)
+        self.lbl_clase = tk.Label(left_summary, text="SANO", font=("Georgia", 18, "bold"), bg=SIDE_BG, fg=COLORES[self.clase_actual])
+        self.lbl_clase.pack(anchor="w")
+        self.lbl_resumen = tk.Label(left_summary, text="0 anotaciones", justify="left", font=("Segoe UI", 10, "bold"), bg=SIDE_BG, fg=TEXT_MAIN)
+        self.lbl_resumen.pack(anchor="w", pady=(6, 0))
+        self.lbl_carpeta = tk.Label(left_summary, text="Carpeta: -", justify="left", wraplength=460, font=("Segoe UI", 9), bg=SIDE_BG, fg=TEXT_SOFT)
+        self.lbl_carpeta.pack(anchor="w", pady=(6, 0))
+
+        center_classes = tk.Frame(bottom, bg=SIDE_BG)
+        center_classes.pack(side="left", padx=18)
+        tk.Label(center_classes, text="Seleccion rapida", font=("Segoe UI", 10, "bold"), bg=SIDE_BG, fg=TEXT_MAIN).pack(anchor="w", pady=(0, 8))
+        self.btns_clase = {}
+        chip_row = tk.Frame(center_classes, bg=SIDE_BG)
+        chip_row.pack()
+        for clase in CLASES:
+            btn = tk.Button(chip_row, text=clase.upper(), bg=COLORES[clase], fg="#fffaf4", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", padx=12, pady=10, command=lambda c=clase: self._cambiar_clase(c))
+            btn.pack(side="left", padx=4)
+            self.btns_clase[clase] = btn
+
+        right_tools = tk.Frame(bottom, bg=SIDE_BG)
+        right_tools.pack(side="right")
+        tk.Label(right_tools, text="Movimiento", font=("Segoe UI", 10, "bold"), bg=SIDE_BG, fg=TEXT_MAIN).pack(anchor="e", pady=(0, 8))
+        row1 = tk.Frame(right_tools, bg=SIDE_BG)
+        row1.pack(anchor="e")
+        tk.Button(row1, text="Anterior", bg="#7f8f78", fg="white", font=("Segoe UI", 10), relief="flat", cursor="hand2", command=self._anterior).pack(side="left", padx=4)
+        tk.Button(row1, text="Siguiente", bg=BTN_SECONDARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=self._siguiente).pack(side="left", padx=4)
+        row2 = tk.Frame(right_tools, bg=SIDE_BG)
+        row2.pack(anchor="e", pady=(8, 0))
+        tk.Button(row2, text="Zoom -", bg="#6d7b6c", fg="white", font=("Segoe UI", 10), relief="flat", cursor="hand2", command=lambda: self._ajustar_zoom(1 / ZOOM_STEP)).pack(side="left", padx=4)
+        tk.Button(row2, text="Ajustar", bg="#d9c8a1", fg=TEXT_MAIN, font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=self._reset_zoom).pack(side="left", padx=4)
+        tk.Button(row2, text="Zoom +", bg=BTN_SECONDARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2", command=lambda: self._ajustar_zoom(ZOOM_STEP)).pack(side="left", padx=4)
+
+        list_wrap = tk.Frame(bottom, bg=SIDE_CARD, padx=10, pady=10)
+        list_wrap.pack(side="right", padx=(18, 0))
+        tk.Label(list_wrap, text="Registro", font=("Segoe UI", 10, "bold"), bg=SIDE_CARD, fg=TEXT_MAIN).pack(anchor="w")
+        self.lst_anotaciones = tk.Listbox(list_wrap, bg=SIDE_CARD, fg=TEXT_MAIN, selectbackground="#b8ccb8", selectforeground=TEXT_MAIN, relief="flat", height=8, width=34, highlightthickness=0)
+        self.lst_anotaciones.pack(fill="both", expand=True, pady=(8, 0))
+        self.lst_anotaciones.bind("<<ListboxSelect>>", self._on_list_select)
+
     def _cambiar_clase(self, clase: str):
         self.clase_actual = clase
         self.lbl_clase.config(text=clase.upper(), fg=COLORES[clase])
         for nombre, btn in self.btns_clase.items():
-            relief = "sunken" if nombre == clase else "flat"
-            bd = 2 if nombre == clase else 0
-            btn.config(relief=relief, bd=bd)
+            btn.config(relief="sunken" if nombre == clase else "flat", bd=2 if nombre == clase else 0)
+        
+        # Si hay algo seleccionado, cambiarle la clase
+        if self.seleccion_idx is not None and 0 <= self.seleccion_idx < len(self.anotaciones):
+            self.anotaciones[self.seleccion_idx].clase = clase
+            if self.ruta_actual:
+                self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
+            self._redibujar()
 
     def _abrir_carpeta_inicial(self):
         if self._cargar_desde_carpeta(self.input_dir):
             return
-        self.after(100, self._seleccionar_carpeta)
 
     def _seleccionar_carpeta(self):
-        carpeta = filedialog.askdirectory(
-            title="Selecciona la carpeta con fotos para etiquetar",
-            initialdir=str(self.input_dir if self.input_dir.exists() else Path.cwd()),
-            mustexist=True,
-        )
+        carpeta = filedialog.askdirectory(title="Selecciona la carpeta con fotos para etiquetar", initialdir=str(self.input_dir if self.input_dir.exists() else Path.cwd()), mustexist=True)
         if not carpeta:
-            if not self.lista_imagenes:
-                self.destroy()
             return
         self._cargar_desde_carpeta(Path(carpeta))
+
+    def _configurar_salida_manual(self):
+        salida = filedialog.askdirectory(title="Selecciona donde guardar las etiquetas y recortes", initialdir=str(self.output_dir))
+        if salida:
+            self._configurar_salida(Path(salida))
+            messagebox.showinfo("Configuración", f"Carpeta de salida cambiada a:\n{salida}")
+
+    def _configurar_salida(self, path: Path):
+        self.output_dir = path
+        self.images_out = self.output_dir / "images"
+        self.labels_out = self.output_dir / "labels"
+        self.crops_out = self.output_dir / "crops"
+        self.images_out.mkdir(parents=True, exist_ok=True)
+        self.labels_out.mkdir(parents=True, exist_ok=True)
+        self.crops_out.mkdir(parents=True, exist_ok=True)
+        for clase in CLASES:
+            (self.crops_out / clase).mkdir(parents=True, exist_ok=True)
+        print(f"Nueva carpeta de salida configurada: {path}")
 
     def _cargar_desde_carpeta(self, carpeta: Path) -> bool:
         imagenes = listar_imagenes(carpeta)
@@ -407,25 +355,28 @@ class AppEtiquetado(tk.Tk):
             return False
 
         pendientes = [ruta for ruta in imagenes if not self._imagen_ya_etiquetada(carpeta, ruta)]
+        
         self.input_dir = carpeta
         self.total_en_carpeta = len(imagenes)
         self.total_pendientes = len(pendientes)
-        self.lista_imagenes = pendientes
+        
+        # Si no hay pendientes, preguntar si quiere revisar todas
+        if not pendientes:
+            if messagebox.askyesno("Carpeta terminada", "Todas las imagenes ya tienen etiquetas. ¿Deseas cargarlas todas para revisarlas?"):
+                self.lista_imagenes = imagenes
+            else:
+                self.lbl_estado.config(text="No hay imagenes pendientes en esta carpeta")
+                self.lbl_resumen.config(text="Todas las imagenes ya fueron etiquetadas")
+                self.lst_anotaciones.delete(0, tk.END)
+                self.canvas.delete("all")
+                return True
+        else:
+            self.lista_imagenes = pendientes
+
         self.indice_actual = 0
         self.ruta_actual = None
         self.anotaciones = []
         self.lbl_carpeta.config(text=f"Carpeta:\n{self.input_dir}")
-
-        if not self.lista_imagenes:
-            self.lbl_estado.config(text="No hay imagenes pendientes en esta carpeta")
-            self.lbl_resumen.config(text="Todas las imagenes ya fueron etiquetadas")
-            self.lst_anotaciones.delete(0, tk.END)
-            self.canvas.delete("all")
-            messagebox.showinfo(
-                "Carpeta terminada",
-                "Todas las imagenes de esta carpeta ya tienen etiquetas guardadas.",
-            )
-            return True
 
         self._cargar_imagen()
         return True
@@ -446,123 +397,158 @@ class AppEtiquetado(tk.Tk):
         else:
             self.anotaciones = self._cargar_anotaciones_guardadas(self.ruta_actual)
             self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
-        self._ajustar_imagen_canvas()
+
+        self.zoom_factor = 1.0
+        self._recalcular_escala_base()
         self._redibujar()
         self._actualizar_textos()
+        self.canvas.xview_moveto(0)
+        self.canvas.yview_moveto(0)
 
-    def _ajustar_imagen_canvas(self):
+    def _recalcular_escala_base(self):
         if self.img_cv is None:
             return
-
         self.update_idletasks()
         max_w = max(500, self.canvas.winfo_width() - 10)
         max_h = max(400, self.canvas.winfo_height() - 10)
         h, w = self.img_cv.shape[:2]
-        self.escala = min(max_w / w, max_h / h)
-        self.escala = min(self.escala, 1.0)
+        self.escala_base = min(max_w / w, max_h / h, 1.0)
 
+    def _renderizar_fondo(self):
+        self.escala = max(ZOOM_MIN, min(ZOOM_MAX, self.escala_base * self.zoom_factor))
+        h, w = self.img_cv.shape[:2]
         new_w = max(1, int(round(w * self.escala)))
         new_h = max(1, int(round(h * self.escala)))
-
         rgb = cv2.cvtColor(self.img_cv, cv2.COLOR_BGR2RGB)
         pil = Image.fromarray(rgb).resize((new_w, new_h), Image.LANCZOS)
         self.img_tk = ImageTk.PhotoImage(pil)
+        self.canvas.create_image(0, 0, anchor="nw", image=self.img_tk)
+        self.canvas.config(scrollregion=(0, 0, new_w, new_h))
+        self.lbl_zoom.config(text=f"Zoom {self.zoom_factor:.0%}")
 
     def _redibujar(self):
-        if self.img_tk is None:
+        if self.img_cv is None:
             return
-
         self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw", image=self.img_tk)
+        self._renderizar_fondo()
 
-        for idx, ann in enumerate(self.anotaciones, start=1):
+        for idx, ann in enumerate(self.anotaciones):
             x1, y1, x2, y2 = self._to_canvas_coords(ann.x1, ann.y1, ann.x2, ann.y2)
             color = COLORES.get(ann.clase, "#ffffff")
-            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=2)
-            texto = f"{idx}. {ann.clase}"
-            self.canvas.create_rectangle(x1, max(0, y1 - 22), x1 + 130, y1, fill=color, outline=color)
-            self.canvas.create_text(
-                x1 + 4,
-                max(0, y1 - 11),
-                text=texto,
-                anchor="w",
-                fill="#111111",
-                font=("Segoe UI", 9, "bold"),
-            )
+            
+            # Resaltar si está seleccionado
+            es_seleccion = (self.seleccion_idx == idx)
+            width = 4 if es_seleccion else 2
+            
+            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=width)
+            
+            if es_seleccion:
+                # Dibujar un pequeño borde blanco extra para visibilidad
+                self.canvas.create_rectangle(x1-1, y1-1, x2+1, y2+1, outline="white", width=1)
+
+            self.canvas.create_rectangle(x1, max(0, y1 - 22), x1 + 150, y1, fill=color, outline=color)
+            self.canvas.create_text(x1 + 4, max(0, y1 - 11), text=f"{idx+1}. {ann.clase}", anchor="w", fill="#111111", font=("Segoe UI", 9, "bold"))
 
         self._actualizar_lista()
+
+    def _ajustar_zoom(self, factor: float):
+        if self.img_cv is None:
+            return
+        min_factor = ZOOM_MIN / max(self.escala_base, 1e-6)
+        max_factor = ZOOM_MAX / max(self.escala_base, 1e-6)
+        self.zoom_factor = max(min_factor, min(max_factor, self.zoom_factor * factor))
+        self._redibujar()
+
+    def _reset_zoom(self):
+        if self.img_cv is None:
+            return
+        self.zoom_factor = 1.0
+        self._redibujar()
+        self.canvas.xview_moveto(0)
+        self.canvas.yview_moveto(0)
+
+    def _on_ctrl_mousewheel(self, event):
+        self._ajustar_zoom(ZOOM_STEP if event.delta > 0 else 1 / ZOOM_STEP)
 
     def _actualizar_textos(self):
         total = len(self.lista_imagenes)
         actual = self.indice_actual + 1
         nombre = self.ruta_actual.name if self.ruta_actual else ""
         saltadas = self.total_en_carpeta - self.total_pendientes
-        self.lbl_estado.config(
-            text=(
-                f"Pendiente {actual} de {total} | {nombre} | "
-                f"Total carpeta: {self.total_en_carpeta} | Ya hechas: {saltadas}"
-            )
-        )
+        self.lbl_estado.config(text=f"Pendiente {actual} de {total} | {nombre} | Total carpeta: {self.total_en_carpeta} | Ya hechas: {saltadas}")
         self.lbl_resumen.config(text=f"{len(self.anotaciones)} anotaciones en esta imagen")
 
     def _actualizar_lista(self):
         self.lst_anotaciones.delete(0, tk.END)
         for idx, ann in enumerate(self.anotaciones, start=1):
-            ancho = ann.x2 - ann.x1
-            alto = ann.y2 - ann.y1
-            self.lst_anotaciones.insert(tk.END, f"{idx}. {ann.clase} | {ancho}x{alto}")
+            self.lst_anotaciones.insert(tk.END, f"{idx}. {ann.clase} | {ann.x2 - ann.x1}x{ann.y2 - ann.y1}")
         self._actualizar_textos()
 
     def _to_canvas_coords(self, x1: int, y1: int, x2: int, y2: int):
-        return (
-            int(round(x1 * self.escala)),
-            int(round(y1 * self.escala)),
-            int(round(x2 * self.escala)),
-            int(round(y2 * self.escala)),
-        )
+        return tuple(int(round(v * self.escala)) for v in (x1, y1, x2, y2))
 
     def _to_image_coords(self, x1: int, y1: int, x2: int, y2: int):
         if self.img_cv is None:
             return 0, 0, 0, 0
         h, w = self.img_cv.shape[:2]
-        ix1 = max(0, min(w, int(round(x1 / self.escala))))
-        iy1 = max(0, min(h, int(round(y1 / self.escala))))
-        ix2 = max(0, min(w, int(round(x2 / self.escala))))
-        iy2 = max(0, min(h, int(round(y2 / self.escala))))
-        return ix1, iy1, ix2, iy2
+        vals = [int(round(v / self.escala)) for v in (x1, y1, x2, y2)]
+        ix1, iy1, ix2, iy2 = vals
+        return max(0, min(w, ix1)), max(0, min(h, iy1)), max(0, min(w, ix2)), max(0, min(h, iy2))
+
+    def _canvas_point(self, event):
+        return int(self.canvas.canvasx(event.x)), int(self.canvas.canvasy(event.y))
 
     def _on_press(self, event):
         if self.img_tk is None:
             return
-        self.start_x = event.x
-        self.start_y = event.y
-        self.cur_x = event.x
-        self.cur_y = event.y
+        cx, cy = self._canvas_point(event)
+        
+        # Intentar seleccionar una anotación existente primero
+        # Usamos un pequeño margen de 5 píxeles para que sea más fácil hacer click
+        margen_click = 5
+        clicked_idx = None
+        
+        # Recorremos en orden inverso para seleccionar el que se ve "encima" si hay solapamiento
+        for idx in range(len(self.anotaciones) - 1, -1, -1):
+            ann = self.anotaciones[idx]
+            x1, y1, x2, y2 = self._to_canvas_coords(ann.x1, ann.y1, ann.x2, ann.y2)
+            if (x1 - margen_click) <= cx <= (x2 + margen_click) and \
+               (y1 - margen_click) <= cy <= (y2 + margen_click):
+                clicked_idx = idx
+                break
+        
+        if clicked_idx is not None:
+            self.seleccion_idx = clicked_idx
+            self.lst_anotaciones.selection_clear(0, tk.END)
+            self.lst_anotaciones.selection_set(clicked_idx)
+            self.lst_anotaciones.see(clicked_idx)
+            self._redibujar()
+            
+            # Guardamos el inicio por si en el futuro queremos permitir mover la caja
+            self.start_x, self.start_y = cx, cy
+            return
+
+        # Si hace click en el vacío, deseleccionamos y empezamos a dibujar una caja nueva
+        self.seleccion_idx = None
+        self._redibujar()
+        
+        self.start_x, self.start_y = cx, cy
+        self.cur_x, self.cur_y = self.start_x, self.start_y
         if self.rect_temp is not None:
             self.canvas.delete(self.rect_temp)
-        self.rect_temp = self.canvas.create_rectangle(
-            self.start_x,
-            self.start_y,
-            self.cur_x,
-            self.cur_y,
-            outline=COLORES[self.clase_actual],
-            width=2,
-            dash=(4, 2),
-        )
+        self.rect_temp = self.canvas.create_rectangle(self.start_x, self.start_y, self.cur_x, self.cur_y, outline=COLORES[self.clase_actual], width=2, dash=(4, 2))
 
     def _on_drag(self, event):
         if self.rect_temp is None:
             return
-        self.cur_x = event.x
-        self.cur_y = event.y
+        self.cur_x, self.cur_y = self._canvas_point(event)
         self.canvas.coords(self.rect_temp, self.start_x, self.start_y, self.cur_x, self.cur_y)
 
     def _on_release(self, event):
         if self.rect_temp is None or self.img_cv is None:
             return
 
-        self.cur_x = event.x
-        self.cur_y = event.y
+        self.cur_x, self.cur_y = self._canvas_point(event)
         x1, x2 = sorted((self.start_x, self.cur_x))
         y1, y2 = sorted((self.start_y, self.cur_y))
         if (x2 - x1) < MIN_LADO_CAJA or (y2 - y1) < MIN_LADO_CAJA:
@@ -579,16 +565,79 @@ class AppEtiquetado(tk.Tk):
         self.anotaciones.append(Anotacion(self.clase_actual, ix1, iy1, ix2, iy2))
         self.canvas.delete(self.rect_temp)
         self.rect_temp = None
+        self.seleccion_idx = len(self.anotaciones) - 1 # Seleccionar el nuevo
         self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
+        self._redibujar()
+
+    def _auto_detectar(self):
+        if self.img_cv is None:
+            return
+        if self.modelos_ia is None:
+            messagebox.showwarning("IA no disponible", "No se pudo cargar el modelo de detección.")
+            return
+
+        # Confirmar si ya hay anotaciones
+        if self.anotaciones:
+            if not messagebox.askyesno("Confirmar", "Ya existen anotaciones. ¿Deseas borrarlas y usar las de la IA?"):
+                return
+
+        self.anotaciones = []
+        try:
+            detecciones = detector_ia.predecir_detecciones(self.modelos_ia, self.img_cv, detector_ia.CONF_MINIMA)
+            for det in detecciones:
+                clase = det["clase"]
+                x1, y1, x2, y2 = det["bbox"]
+                self.anotaciones.append(Anotacion(clase, x1, y1, x2, y2))
+            
+            self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
+            self._redibujar()
+            messagebox.showinfo("Detección completa", f"Se detectaron {len(self.anotaciones)} granos.")
+        except Exception as e:
+            messagebox.showerror("Error de IA", f"Ocurrió un error durante la detección:\n{e}")
+
+    def _rotar_imagen(self):
+        if self.img_cv is None:
+            return
+        
+        # Rotar imagen 90 grados sentido horario
+        h, w = self.img_cv.shape[:2]
+        self.img_cv = cv2.rotate(self.img_cv, cv2.ROTATE_90_CLOCKWISE)
+        
+        # Rotar anotaciones
+        nuevas = []
+        for ann in self.anotaciones:
+            nx1 = h - ann.y2
+            ny1 = ann.x1
+            nx2 = h - ann.y1
+            ny2 = ann.x2
+            nuevas.append(Anotacion(ann.clase, nx1, ny1, nx2, ny2))
+        
+        self.anotaciones = nuevas
+        if self.ruta_actual:
+            self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
+            
+        self._recalcular_escala_base()
         self._redibujar()
 
     def _deshacer(self):
         if not self.anotaciones:
             return
-        self.anotaciones.pop()
+        
+        if self.seleccion_idx is not None:
+            self.anotaciones.pop(self.seleccion_idx)
+            self.seleccion_idx = None
+        else:
+            self.anotaciones.pop()
+            
         if self.ruta_actual is not None:
             self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
         self._redibujar()
+
+    def _on_list_select(self, event):
+        selection = self.lst_anotaciones.curselection()
+        if selection:
+            self.seleccion_idx = selection[0]
+            self._redibujar()
 
     def _nombre_base(self, ruta: Path) -> str:
         rel = ruta.relative_to(self.input_dir)
@@ -600,15 +649,12 @@ class AppEtiquetado(tk.Tk):
         rel = ruta.relative_to(base_dir)
         partes = list(rel.parts)
         partes[-1] = Path(partes[-1]).stem
-        base = "__".join(partes)
-        return (self.labels_out / f"{base}.txt").exists()
+        return (self.labels_out / f"{'__'.join(partes)}.txt").exists()
 
     def _cargar_anotaciones_guardadas(self, ruta: Path) -> list[Anotacion]:
         if self.img_cv is None:
             return []
-
-        base = self._nombre_base(ruta)
-        ruta_label = self.labels_out / f"{base}.txt"
+        ruta_label = self.labels_out / f"{self._nombre_base(ruta)}.txt"
         if not ruta_label.exists():
             return []
 
@@ -625,7 +671,6 @@ class AppEtiquetado(tk.Tk):
                 continue
             if not 0 <= clase_id < len(CLASES):
                 continue
-
             box_w = max(1, int(round(bw * w)))
             box_h = max(1, int(round(bh * h)))
             centro_x = int(round(xc * w))
@@ -641,46 +686,58 @@ class AppEtiquetado(tk.Tk):
         if self.ruta_actual is None or self.img_cv is None:
             return
 
-        base = self._nombre_base(self.ruta_actual)
-        destino_img = self.images_out / f"{base}{self.ruta_actual.suffix.lower()}"
-        destino_lbl = self.labels_out / f"{base}.txt"
+        try:
+            # 1. Preparar datos
+            base = self._nombre_base(self.ruta_actual)
+            h, w = self.img_cv.shape[:2]
+            lineas = []
+            
+            for idx, ann in enumerate(self.anotaciones, start=1):
+                clase_id = CLASES.index(ann.clase)
+                xc = ((ann.x1 + ann.x2) / 2) / w
+                yc = ((ann.y1 + ann.y2) / 2) / h
+                bw = (ann.x2 - ann.x1) / w
+                bh = (ann.y2 - ann.y1) / h
+                lineas.append(f"{clase_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
 
-        if not destino_img.exists():
-            shutil.copy2(self.ruta_actual, destino_img)
+            # 2. SOLO GUARDAR SI HAY ANOTACIONES
+            if not lineas and not self.anotaciones:
+                return
 
-        h, w = self.img_cv.shape[:2]
-        lineas = []
-        for archivo in self.crops_out.rglob(f"{base}__*.jpg"):
-            archivo.unlink()
-        for idx, ann in enumerate(self.anotaciones, start=1):
-            clase_id = CLASES.index(ann.clase)
-            xc = ((ann.x1 + ann.x2) / 2) / w
-            yc = ((ann.y1 + ann.y2) / 2) / h
-            bw = (ann.x2 - ann.x1) / w
-            bh = (ann.y2 - ann.y1) / h
-            lineas.append(f"{clase_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
-            self._guardar_recorte(base, idx, ann)
+            # 3. Escribir etiquetas
+            destino_lbl = self.labels_out / f"{base}.txt"
+            destino_lbl.parent.mkdir(parents=True, exist_ok=True)
+            destino_lbl.write_text("\n".join(lineas), encoding="utf-8")
 
-        destino_lbl.write_text("\n".join(lineas), encoding="utf-8")
-        self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
+            # 4. Copiar imagen original
+            destino_img = self.images_out / f"{base}{self.ruta_actual.suffix.lower()}"
+            destino_img.parent.mkdir(parents=True, exist_ok=True)
+            if not destino_img.exists():
+                shutil.copy2(self.ruta_actual, destino_img)
 
-        if mostrar_mensaje:
-            messagebox.showinfo(
-                "Guardado",
-                f"Etiquetas guardadas en:\n{destino_lbl}\n\nRecortes exportados en:\n{self.crops_out}",
-            )
+            # 5. Exportar recortes
+            for archivo in self.crops_out.rglob(f"{base}__*.jpg"):
+                try: archivo.unlink()
+                except: pass
+                
+            for idx, ann in enumerate(self.anotaciones, start=1):
+                self._guardar_recorte(base, idx, ann)
+
+            self.cache_anotaciones[self.ruta_actual] = [Anotacion(**vars(a)) for a in self.anotaciones]
+
+            if mostrar_mensaje:
+                messagebox.showinfo("Guardado Correcto", f"Se guardaron {len(lineas)} etiquetas en:\n{destino_lbl}")
+        
+        except Exception as e:
+            messagebox.showerror("ERROR CRÍTICO AL GUARDAR", f"No se pudo guardar el trabajo de esta imagen:\n{e}")
 
     def _guardar_recorte(self, base: str, idx: int, ann: Anotacion):
         if self.img_cv is None:
             return
-
         recorte = recorte_rotado_desde_caja(self.img_cv, ann.x1, ann.y1, ann.x2, ann.y2)
         if recorte.size == 0:
             return
-
-        salida = redimensionar_cuadrado(recorte)
-        destino = self.crops_out / ann.clase / f"{base}__{idx:03d}.jpg"
-        cv2.imwrite(str(destino), salida)
+        cv2.imwrite(str(self.crops_out / ann.clase / f"{base}__{idx:03d}.jpg"), redimensionar_cuadrado(recorte))
 
     def _anterior(self):
         if self.indice_actual == 0:
@@ -691,10 +748,7 @@ class AppEtiquetado(tk.Tk):
     def _siguiente(self):
         self._guardar_actual()
         if self.indice_actual >= len(self.lista_imagenes) - 1:
-            messagebox.showinfo(
-                "Terminado",
-                "Ya llegaste a la ultima imagen.\nLas etiquetas quedaron guardadas en la carpeta de salida.",
-            )
+            messagebox.showinfo("Terminado", "Ya llegaste a la ultima imagen.\nLas etiquetas quedaron guardadas en la carpeta de salida.")
             return
         self._mover_indice(1)
 
@@ -712,11 +766,7 @@ class AppEtiquetado(tk.Tk):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input-dir", default="data/imagenes", help="Carpeta con imagenes para etiquetar")
-    parser.add_argument(
-        "--output-dir",
-        default="data/etiquetado_manual",
-        help="Carpeta donde se guardan labels YOLO y recortes exportados",
-    )
+    parser.add_argument("--output-dir", default="data/etiquetado_manual", help="Carpeta donde se guardan labels YOLO y recortes exportados")
     args = parser.parse_args()
 
     app = AppEtiquetado(Path(args.input_dir), Path(args.output_dir))

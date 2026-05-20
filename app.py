@@ -1,703 +1,1001 @@
-"""
-Detector de granos de cafe con GUI.
+from __future__ import annotations
 
-Uso:
-    python app.py
-    python app.py --sample-id 12 --sample-code M-001 --producer-name "Juan Perez" --output-json ruta\resultado.json
-"""
-
-import platform as _plat
-
-_orig_machine = _plat.machine
-
-
-def _safe_machine():
-    try:
-        return _orig_machine()
-    except Exception:
-        return "AMD64"
-
-
-_plat.machine = _safe_machine
-
-import argparse
-import json
-import threading
-import time
+import os
+import secrets
+import sqlite3
+import sys
+import uuid
+import webbrowser
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
+from threading import Timer
+from typing import Any
 
-import cv2
-import numpy as np
-import tkinter as tk
-from PIL import Image, ImageTk
-from tkinter import filedialog, messagebox, ttk
-from ultralytics import YOLO
+from flask import (
+    Flask,
+    abort,
+    flash,
+    g,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
 
-MODELO_PATH = "modelo_cafe.pt"
-CONF_MINIMA = 0.40
-MIN_AREA_GRANO = 700
-MAX_AREA_FRAC = 0.60
 
-COLORES_BGR = {
-    "sano": (50, 205, 50),
-    "con_broca": (0, 60, 255),
-    "coco": (200, 200, 200),
+def runtime_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parent
+
+
+PROJECT_ROOT = runtime_root()
+os.environ.setdefault("CAFE_APP_ROOT", str(PROJECT_ROOT))
+
+import detect_web
+import detector_ia
+
+BASE_DIR = Path(__file__).resolve().parent
+STORAGE_DIR = BASE_DIR / "web" / "storage"
+APP_STORAGE_DIR = STORAGE_DIR / "internal_app"
+UPLOAD_DIR = APP_STORAGE_DIR / "uploads"
+RESULT_DIR = APP_STORAGE_DIR / "results"
+DB_PATH = STORAGE_DIR / "coffee_system.sqlite"
+CREDENTIALS_FILE = STORAGE_DIR / "credenciales_iniciales.txt"
+ALLOWED_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+MAX_TESTS_PER_LOT = 3
+CONSISTENCY_SPREAD_LIMIT = 12.0
+CONSISTENCY_TOTAL_VARIATION_LIMIT = 0.35
+
+CATEGORY_LABELS = {
+    "sano": "Sano",
+    "con_broca": "Con broca",
+    "coco": "Coco",
 }
 
-COLORES_HEX = {
-    "sano": "#27ae60",
-    "con_broca": "#e74c3c",
-    "coco": "#95a5a6",
-}
-
-ETIQUETAS = {
-    "sano": "SANO",
-    "con_broca": "BROCA",
-    "coco": "COCO",
+CATEGORY_COLORS = {
+    "sano": "#2f9e62",
+    "con_broca": "#c64b38",
+    "coco": "#a68568",
 }
 
 
-def buscar_camaras(max_idx: int = 5) -> list[int]:
-    disponibles = []
-    for i in range(max_idx):
-        cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
-        if cap.isOpened():
-            ret, _ = cap.read()
-            if ret:
-                disponibles.append(i)
-            cap.release()
-    return disponibles
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def detectar_granos(frame: np.ndarray):
-    alto, ancho = frame.shape[:2]
-    area_total = alto * ancho
-    min_area = max(MIN_AREA_GRANO, int(area_total * 0.00008))
-    
-    def extraer_granos(mask: np.ndarray):
-        contornos, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        granos_local = []
-        for cnt in contornos:
-            x, y, w, h = cv2.boundingRect(cnt)
-            if w > ancho * 0.85 or h > alto * 0.85:
-                continue
-            area = w * h
-            if area < min_area:
-                continue
-            if area > area_total * MAX_AREA_FRAC:
-                continue
-            granos_local.append((x, y, w, h))
-        return granos_local
+def ensure_dirs() -> None:
+    for path in (STORAGE_DIR, APP_STORAGE_DIR, UPLOAD_DIR, RESULT_DIR):
+        path.mkdir(parents=True, exist_ok=True)
 
-    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
-    l = clahe.apply(l)
-    normalizada = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
 
-    gray = cv2.cvtColor(normalizada, cv2.COLOR_BGR2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-
-    thresh_adapt = cv2.adaptiveThreshold(
-        blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 41, 6
+def create_app() -> Flask:
+    ensure_dirs()
+    app = Flask(
+        __name__,
+        template_folder=str(BASE_DIR / "templates"),
+        static_folder=str(BASE_DIR / "static"),
     )
-    _, thresh_otsu = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    thresh = cv2.bitwise_or(thresh_adapt, thresh_otsu)
-
-    kernel = np.ones((5, 5), np.uint8)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=2)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=1)
-    thresh_legacy = cv2.adaptiveThreshold(
-        cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (7, 7), 0),
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY_INV,
-        51,
-        10,
+    app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
+    app.config["SECRET_KEY"] = os.environ.get("CAFE_APP_SECRET_KEY") or secrets.token_hex(32)
+    app.config["UPLOAD_DIR"] = str(UPLOAD_DIR)
+    app.jinja_env.globals.update(
+        category_labels=CATEGORY_LABELS,
+        category_colors=CATEGORY_COLORS,
+        max_tests_per_lot=MAX_TESTS_PER_LOT,
     )
-    thresh_legacy = cv2.morphologyEx(thresh_legacy, cv2.MORPH_CLOSE, kernel, iterations=3)
-    thresh_legacy = cv2.morphologyEx(thresh_legacy, cv2.MORPH_OPEN, kernel, iterations=1)
 
-    borde = 10
-    for mask in (thresh, thresh_legacy):
-        mask[:borde, :] = 0
-        mask[-borde:, :] = 0
-        mask[:, :borde] = 0
-        mask[:, -borde:] = 0
+    with app.app_context():
+        init_db()
 
-    granos_nuevo = extraer_granos(thresh)
-    granos_legacy = extraer_granos(thresh_legacy)
-    return granos_nuevo if len(granos_nuevo) >= len(granos_legacy) else granos_legacy
+    register_routes(app)
+    app.teardown_appcontext(close_db)
+    return app
 
 
-def ordenar_puntos(pts: np.ndarray) -> np.ndarray:
-    rect = np.zeros((4, 2), dtype=np.float32)
-    s = pts.sum(axis=1)
-    diff = np.diff(pts, axis=1)
-    rect[0] = pts[np.argmin(s)]
-    rect[2] = pts[np.argmax(s)]
-    rect[1] = pts[np.argmin(diff)]
-    rect[3] = pts[np.argmax(diff)]
-    return rect
+def get_db() -> sqlite3.Connection:
+    if "db" not in g:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        g.db = conn
+    return g.db
 
 
-def recorte_rotado_desde_caja(frame: np.ndarray, x: int, y: int, w: int, h: int):
-    margen = 10
-    alto, ancho = frame.shape[:2]
-    x1 = max(0, x - margen)
-    y1 = max(0, y - margen)
-    x2 = min(ancho, x + w + margen)
-    y2 = min(alto, y + h + margen)
-    roi = frame[y1:y2, x1:x2]
-    if roi.size == 0:
-        return roi
+def close_db(_: BaseException | None) -> None:
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
 
-    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    _, thresh = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    kernel = np.ones((3, 3), np.uint8)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=1)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=2)
 
-    contornos, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contornos:
-        return roi
+def init_db() -> None:
+    db = sqlite3.connect(DB_PATH)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    cur = db.cursor()
 
-    centro_roi = np.array([roi.shape[1] / 2.0, roi.shape[0] / 2.0], dtype=np.float32)
-
-    def puntaje_contorno(cnt):
-        area = cv2.contourArea(cnt)
-        if area <= 0:
-            return -1e9
-        rx, ry, rw, rh = cv2.boundingRect(cnt)
-        centro = np.array([rx + rw / 2.0, ry + rh / 2.0], dtype=np.float32)
-        dist = np.linalg.norm(centro - centro_roi)
-        return area - dist * 4.0
-
-    cnt = max(contornos, key=puntaje_contorno)
-    if len(cnt) < 5:
-        return roi
-
-    rect = cv2.minAreaRect(cnt)
-    (_, _), (rw, rh), _ = rect
-    if rw < 2 or rh < 2:
-        return roi
-
-    box = cv2.boxPoints(rect)
-    box = ordenar_puntos(box)
-    out_w = max(1, int(round(max(rw, rh))))
-    out_h = max(1, int(round(min(rw, rh))))
-    destino = np.array(
-        [[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]],
-        dtype=np.float32,
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            full_name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
     )
-    matriz = cv2.getPerspectiveTransform(box.astype(np.float32), destino)
-    warp = cv2.warpPerspective(roi, matriz, (out_w, out_h), borderValue=(255, 255, 255))
-    if warp.shape[0] > warp.shape[1]:
-        warp = cv2.rotate(warp, cv2.ROTATE_90_CLOCKWISE)
-    return warp
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS producers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            document TEXT,
+            phone TEXT,
+            location TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            producer_id INTEGER NOT NULL,
+            lot_code TEXT NOT NULL UNIQUE,
+            reception_date TEXT NOT NULL,
+            farm_name TEXT,
+            variety TEXT,
+            process_type TEXT,
+            harvest_year TEXT,
+            lot_size_kg REAL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            notes TEXT,
+            legacy_sample_id INTEGER UNIQUE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (producer_id) REFERENCES producers(id) ON DELETE CASCADE
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lot_tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            lot_id INTEGER NOT NULL,
+            test_number INTEGER NOT NULL,
+            image_original_path TEXT,
+            image_processed_path TEXT,
+            result_json_path TEXT,
+            source TEXT,
+            total_detected INTEGER NOT NULL DEFAULT 0,
+            sano_count INTEGER NOT NULL DEFAULT 0,
+            broca_count INTEGER NOT NULL DEFAULT 0,
+            coco_count INTEGER NOT NULL DEFAULT 0,
+            confidence_avg REAL,
+            consistency_note TEXT,
+            captured_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (lot_id, test_number),
+            FOREIGN KEY (lot_id) REFERENCES lots(id) ON DELETE CASCADE
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_lots_producer ON lots(producer_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_lot_tests_lot ON lot_tests(lot_id)")
+
+    db.commit()
+    migrate_legacy_samples(db)
+    ensure_supported_admin(db)
+    db.commit()
+    db.close()
 
 
-def clasificar_recorte(model, frame, x, y, w, h):
-    recorte = recorte_rotado_desde_caja(frame, x, y, w, h)
-    if recorte.size == 0:
-        return None, 0.0
-    results = model(recorte, verbose=False)
-    probs = results[0].probs
-    clase_id = int(probs.top1)
-    confianza = float(probs.top1conf)
-    clase_str = model.names[clase_id]
-    return clase_str, confianza
+def migrate_legacy_samples(db: sqlite3.Connection) -> None:
+    cur = db.cursor()
+    tables = {row["name"] for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "samples" not in tables:
+        return
 
+    sample_rows = cur.execute(
+        """
+        SELECT s.*, p.name AS producer_name
+        FROM samples s
+        INNER JOIN producers p ON p.id = s.producer_id
+        ORDER BY s.id
+        """
+    ).fetchall()
 
-def analizar_frame(model, frame: np.ndarray, conf_min: float):
-    granos = detectar_granos(frame)
-    conteos = {"sano": 0, "con_broca": 0, "coco": 0}
-    confs_validas = []
-
-    for (x, y, w, h) in granos:
-        clase, conf = clasificar_recorte(model, frame, x, y, w, h)
-        if clase is None or conf < conf_min:
-            cv2.rectangle(frame, (x, y), (x + w, y + h), (80, 80, 80), 2)
+    for sample in sample_rows:
+        lot_exists = cur.execute(
+            "SELECT id FROM lots WHERE legacy_sample_id = ?",
+            (sample["id"],),
+        ).fetchone()
+        if lot_exists:
             continue
 
-        color = COLORES_BGR.get(clase, (200, 200, 200))
-        label = f"{ETIQUETAS.get(clase, clase)} {conf:.0%}"
-        cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
-        ty = max(y - 5, th + 5)
-        cv2.rectangle(frame, (x, ty - th - 4), (x + tw + 4, ty + 2), color, -1)
-        cv2.putText(
-            frame,
-            label,
-            (x + 2, ty),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 255, 255),
-            1,
+        lot_code = sample["sample_code"] or f"LEG-{sample['id']:04d}"
+        timestamp = sample["taken_at"] or sample["created_at"] or now_iso()
+        status = "completed" if (sample["sano_count"] + sample["broca_count"] + sample["coco_count"]) > 0 else "pending"
+        cur.execute(
+            """
+            INSERT INTO lots (
+                producer_id, lot_code, reception_date, notes, status, legacy_sample_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sample["producer_id"],
+                lot_code,
+                timestamp,
+                f"Migrado desde muestra legacy {sample['sample_code']}. {sample['notes'] or ''}".strip(),
+                status,
+                sample["id"],
+                sample["created_at"] or timestamp,
+                sample["updated_at"] or timestamp,
+            ),
         )
-        if clase in conteos:
-            conteos[clase] += 1
-            confs_validas.append(conf)
+        lot_id = cur.lastrowid
 
-    return frame, conteos, confs_validas
+        total_detected = int(sample["sano_count"] + sample["broca_count"] + sample["coco_count"])
+        if total_detected <= 0 and not sample["detection_output_path"]:
+            continue
 
-
-class App(tk.Tk):
-    def __init__(self, sample_id=None, sample_code="", producer_name="", output_json=None):
-        super().__init__()
-
-        self.title("Detector de Granos de Cafe")
-        self.resizable(False, False)
-        self.configure(bg="#1a1a2e")
-
-        self.model = None
-        self.cap = None
-        self.corriendo = False
-        self._thread = None
-        self._ultimo_frame = None
-        self.foto_num = 0
-        self.conteos = {"sano": 0, "con_broca": 0, "coco": 0}
-        self.confidencias = []
-        self.fps_val = 0.0
-        self.sample_id = sample_id
-        self.sample_code = sample_code
-        self.producer_name = producer_name
-        self.output_json = Path(output_json).resolve() if output_json else None
-        self.resultado_guardado = False
-        self.origen_resultado = "camara"
-
-        self._build_ui()
-        self._cargar_modelo()
-        self._actualizar_camaras()
-        self.protocol("WM_DELETE_WINDOW", self._al_cerrar)
-
-    def _build_ui(self):
-        font_title = ("Segoe UI", 16, "bold")
-        font_small = ("Segoe UI", 9)
-
-        header = tk.Frame(self, bg="#16213e", pady=10)
-        header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        tk.Label(
-            header,
-            text="DETECTOR DE GRANOS DE CAFE",
-            font=font_title,
-            bg="#16213e",
-            fg="#f0a500",
-        ).pack()
-        self.lbl_modelo_estado = tk.Label(
-            header, text="Cargando modelo...", font=font_small, bg="#16213e", fg="#aaaaaa"
+        result_json_rel = storage_relative(sample["detection_output_path"])
+        image_rel = storage_relative(sample["preview_image_path"])
+        cur.execute(
+            """
+            INSERT INTO lot_tests (
+                lot_id, test_number, image_original_path, image_processed_path, result_json_path, source,
+                total_detected, sano_count, broca_count, coco_count, confidence_avg, captured_at, created_at
+            ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                lot_id,
+                image_rel,
+                image_rel,
+                result_json_rel,
+                sample["detection_source"] or "legacy",
+                total_detected,
+                int(sample["sano_count"]),
+                int(sample["broca_count"]),
+                int(sample["coco_count"]),
+                sample["confidence_avg"],
+                sample["completed_at"] or sample["taken_at"] or now_iso(),
+                sample["created_at"] or now_iso(),
+            ),
         )
-        self.lbl_modelo_estado.pack()
 
-        if self.sample_id is not None:
-            contexto = f"Muestra #{self.sample_id}"
-            if self.sample_code:
-                contexto += f" | {self.sample_code}"
-            if self.producer_name:
-                contexto += f" | {self.producer_name}"
-            tk.Label(header, text=contexto, font=font_small, bg="#16213e", fg="#f7d794").pack()
 
-        panel_izq = tk.Frame(self, bg="#1a1a2e", padx=15, pady=15, width=250)
-        panel_izq.grid(row=1, column=0, sticky="nsew")
-        panel_izq.grid_propagate(False)
+def ensure_supported_admin(db: sqlite3.Connection) -> None:
+    cur = db.cursor()
+    users = cur.execute("SELECT * FROM users ORDER BY id").fetchall()
+    supported_users = [user for user in users if is_supported_hash(user["password_hash"])]
 
-        tk.Label(
-            panel_izq, text="Camara", font=("Segoe UI", 10, "bold"), bg="#1a1a2e", fg="#ffffff"
-        ).pack(anchor="w", pady=(0, 4))
+    admin_username = os.environ.get("CAFE_ADMIN_USER", "admin").strip() or "admin"
+    admin_name = os.environ.get("CAFE_ADMIN_NAME", "Administrador del sistema").strip() or "Administrador del sistema"
+    preset_password = os.environ.get("CAFE_ADMIN_PASSWORD", "").strip()
+    generated_password = ""
 
-        cam_frame = tk.Frame(panel_izq, bg="#1a1a2e")
-        cam_frame.pack(fill="x")
-
-        self.cam_var = tk.StringVar()
-        self.combo_cam = ttk.Combobox(
-            cam_frame, textvariable=self.cam_var, width=10, state="readonly", font=font_small
+    if not users:
+        generated_password = preset_password or secrets.token_urlsafe(12)
+        cur.execute(
+            """
+            INSERT INTO users (username, password_hash, full_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (admin_username, generate_password_hash(generated_password), admin_name, now_iso()),
         )
-        self.combo_cam.pack(side="left", expand=True, fill="x")
+        write_initial_credentials(admin_username, generated_password, created=True, generated=not bool(preset_password))
+        return
 
-        self.btn_refresh = tk.Button(
-            cam_frame,
-            text="Actualizar",
-            bg="#0f3460",
-            fg="white",
-            font=font_small,
-            relief="flat",
-            cursor="hand2",
-            command=self._actualizar_camaras,
+    if supported_users:
+        return
+
+    generated_password = preset_password or secrets.token_urlsafe(12)
+    existing_admin = cur.execute(
+        "SELECT id FROM users WHERE username = ?",
+        (admin_username,),
+    ).fetchone()
+    if existing_admin:
+        cur.execute(
+            """
+            UPDATE users
+            SET password_hash = ?, full_name = ?
+            WHERE id = ?
+            """,
+            (generate_password_hash(generated_password), admin_name, existing_admin["id"]),
         )
-        self.btn_refresh.pack(side="left", padx=(4, 0))
-
-        tk.Label(
-            panel_izq,
-            text="Confianza minima",
-            font=("Segoe UI", 10, "bold"),
-            bg="#1a1a2e",
-            fg="#ffffff",
-        ).pack(anchor="w", pady=(16, 4))
-        self.conf_var = tk.DoubleVar(value=CONF_MINIMA)
-        self.lbl_conf = tk.Label(panel_izq, text="50%", font=font_small, bg="#1a1a2e", fg="#f0a500")
-        self.lbl_conf.pack(anchor="e")
-        slider = ttk.Scale(
-            panel_izq,
-            from_=0.2,
-            to=0.95,
-            variable=self.conf_var,
-            orient="horizontal",
-            command=self._on_conf_change,
+    else:
+        cur.execute(
+            """
+            INSERT INTO users (username, password_hash, full_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (admin_username, generate_password_hash(generated_password), admin_name, now_iso()),
         )
-        slider.pack(fill="x")
 
-        tk.Frame(panel_izq, bg="#1a1a2e", height=16).pack()
-        self.btn_iniciar = tk.Button(
-            panel_izq,
-            text="INICIAR",
-            bg="#27ae60",
-            fg="white",
-            font=("Segoe UI", 11, "bold"),
-            relief="flat",
-            cursor="hand2",
-            pady=8,
-            command=self._iniciar,
-        )
-        self.btn_iniciar.pack(fill="x")
+    write_initial_credentials(admin_username, generated_password, created=False, generated=not bool(preset_password))
 
-        tk.Frame(panel_izq, bg="#1a1a2e", height=6).pack()
-        self.btn_detener = tk.Button(
-            panel_izq,
-            text="DETENER",
-            bg="#444444",
-            fg="#888888",
-            font=("Segoe UI", 11, "bold"),
-            relief="flat",
-            cursor="hand2",
-            pady=8,
-            state="disabled",
-            command=self._detener,
-        )
-        self.btn_detener.pack(fill="x")
 
-        tk.Frame(panel_izq, bg="#333355", height=1).pack(fill="x", pady=14)
+def write_initial_credentials(username: str, password: str, *, created: bool, generated: bool) -> None:
+    if not password:
+        return
+    notice = [
+        "Sistema interno de analisis de cafe",
+        "",
+        f"Usuario: {username}",
+        f"Contrasena temporal: {password}",
+        "",
+        "Estas credenciales se generaron para dejar operativo el login local.",
+        "Se recomienda cambiar la contrasena despues del primer ingreso.",
+        f"Fecha: {now_iso()}",
+        f"Accion: {'creacion inicial' if created else 'normalizacion de acceso'}",
+        f"Generada automaticamente: {'si' if generated else 'no'}",
+    ]
+    CREDENTIALS_FILE.write_text("\n".join(notice), encoding="utf-8")
 
-        tk.Label(
-            panel_izq,
-            text="Estadisticas",
-            font=("Segoe UI", 10, "bold"),
-            bg="#1a1a2e",
-            fg="#ffffff",
-        ).pack(anchor="w", pady=(0, 8))
 
-        self.lbl_total = tk.Label(
-            panel_izq, text="0", font=("Segoe UI", 32, "bold"), bg="#1a1a2e", fg="#f0a500"
-        )
-        self.lbl_total.pack()
-        tk.Label(panel_izq, text="granos detectados", font=font_small, bg="#1a1a2e", fg="#888888").pack()
+def is_supported_hash(password_hash: str) -> bool:
+    return password_hash.startswith("scrypt:") or password_hash.startswith("pbkdf2:")
 
-        tk.Frame(panel_izq, bg="#1a1a2e", height=10).pack()
 
-        self.contadores_ui = {}
-        for clase, color_hex in COLORES_HEX.items():
-            fila = tk.Frame(panel_izq, bg="#16213e", pady=6, padx=10)
-            fila.pack(fill="x", pady=3)
-            tk.Label(
-                fila, text=ETIQUETAS[clase], font=("Segoe UI", 9, "bold"), bg="#16213e", fg=color_hex
-            ).pack(side="left")
-            lbl = tk.Label(fila, text="0", font=("Segoe UI", 18, "bold"), bg="#16213e", fg=color_hex)
-            lbl.pack(side="right")
-            self.contadores_ui[clase] = lbl
+def verify_password(password_hash: str, plain_password: str) -> bool:
+    if not is_supported_hash(password_hash):
+        return False
+    try:
+        return check_password_hash(password_hash, plain_password)
+    except ValueError:
+        return False
 
-        tk.Frame(panel_izq, bg="#333355", height=1).pack(fill="x", pady=14)
 
-        self.lbl_fps = tk.Label(panel_izq, text="FPS: --", font=font_small, bg="#1a1a2e", fg="#555577")
-        self.lbl_fps.pack(anchor="w")
+def login_required(view):
+    @wraps(view)
+    def wrapped_view(*args, **kwargs):
+        if session.get("user_id") is None:
+            return redirect(url_for("login", next=request.path))
+        return view(*args, **kwargs)
 
-        self.btn_captura = tk.Button(
-            panel_izq,
-            text="Guardar captura",
-            bg="#0f3460",
-            fg="white",
-            font=font_small,
-            relief="flat",
-            cursor="hand2",
-            pady=6,
-            command=self._guardar_captura,
-        )
-        self.btn_captura.pack(fill="x", pady=(6, 0))
+    return wrapped_view
 
-        self.btn_cargar_img = tk.Button(
-            panel_izq,
-            text="Subir imagen",
-            bg="#8e44ad",
-            fg="white",
-            font=font_small,
-            relief="flat",
-            cursor="hand2",
-            pady=6,
-            command=self._cargar_imagen,
-        )
-        self.btn_cargar_img.pack(fill="x", pady=(6, 0))
 
-        self.btn_guardar_resultado = tk.Button(
-            panel_izq,
-            text="Guardar resultado al sistema",
-            bg="#c48a3a",
-            fg="white",
-            font=font_small,
-            relief="flat",
-            cursor="hand2",
-            pady=6,
-            command=self._guardar_resultado_muestra,
-        )
-        self.btn_guardar_resultado.pack(fill="x", pady=(6, 0))
-        if self.output_json is None:
-            self.btn_guardar_resultado.config(state="disabled", bg="#555555", fg="#999999")
+def current_user() -> sqlite3.Row | None:
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
+    return get_db().execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
-        self.lbl_video = tk.Label(self, bg="#000000", width=640, height=480)
-        self.lbl_video.grid(row=1, column=1, padx=(0, 0), pady=0)
-        self._mostrar_placeholder()
 
-    def _cargar_modelo(self):
-        if not Path(MODELO_PATH).exists():
-            self.lbl_modelo_estado.config(
-                text="modelo_cafe.pt no encontrado. Ejecuta 2_train.py", fg="#e74c3c"
+def storage_relative(value: str | None) -> str | None:
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        return value.replace("\\", "/")
+    try:
+        return path.resolve().relative_to(STORAGE_DIR.resolve()).as_posix()
+    except ValueError:
+        return value.replace("\\", "/")
+
+
+def storage_absolute(relative_path: str | None) -> Path | None:
+    if not relative_path:
+        return None
+    candidate = Path(relative_path)
+    if candidate.is_absolute():
+        return candidate
+    return (STORAGE_DIR / candidate).resolve()
+
+
+def allowed_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in ALLOWED_EXTS
+
+
+def count_tests_for_lot(lot_id: int) -> int:
+    row = get_db().execute("SELECT COUNT(*) AS total FROM lot_tests WHERE lot_id = ?", (lot_id,)).fetchone()
+    return int(row["total"])
+
+
+def lot_status_from_count(test_count: int) -> str:
+    return "completed" if test_count >= MAX_TESTS_PER_LOT else "pending"
+
+
+def update_lot_status(db: sqlite3.Connection, lot_id: int) -> None:
+    test_count = db.execute("SELECT COUNT(*) AS total FROM lot_tests WHERE lot_id = ?", (lot_id,)).fetchone()["total"]
+    db.execute(
+        "UPDATE lots SET status = ?, updated_at = ? WHERE id = ?",
+        (lot_status_from_count(int(test_count)), now_iso(), lot_id),
+    )
+
+
+def get_dashboard_metrics() -> dict[str, Any]:
+    db = get_db()
+    metrics = {
+        "producers": db.execute("SELECT COUNT(*) AS total FROM producers").fetchone()["total"],
+        "lots": db.execute("SELECT COUNT(*) AS total FROM lots").fetchone()["total"],
+        "pending_lots": db.execute("SELECT COUNT(*) AS total FROM lots WHERE status != 'completed'").fetchone()["total"],
+        "completed_lots": db.execute("SELECT COUNT(*) AS total FROM lots WHERE status = 'completed'").fetchone()["total"],
+        "tests": db.execute("SELECT COUNT(*) AS total FROM lot_tests").fetchone()["total"],
+    }
+    recent_lots = db.execute(
+        """
+        SELECT lots.*, producers.name AS producer_name,
+               (SELECT COUNT(*) FROM lot_tests WHERE lot_tests.lot_id = lots.id) AS tests_count
+        FROM lots
+        INNER JOIN producers ON producers.id = lots.producer_id
+        ORDER BY lots.updated_at DESC, lots.id DESC
+        LIMIT 6
+        """
+    ).fetchall()
+    metrics["recent_lots"] = [decorate_lot_row(row) for row in recent_lots]
+    return metrics
+
+
+def decorate_lot_row(row: sqlite3.Row) -> dict[str, Any]:
+    lot = dict(row)
+    lot["tests_count"] = int(lot.get("tests_count", 0) or 0)
+    lot["tests_progress"] = f"{lot['tests_count']}/{MAX_TESTS_PER_LOT}"
+    lot["status_label"] = "Listo" if lot["tests_count"] >= MAX_TESTS_PER_LOT else "Pendiente"
+    return lot
+
+
+def list_producers() -> list[dict[str, Any]]:
+    rows = get_db().execute(
+        """
+        SELECT p.*,
+               COUNT(DISTINCT l.id) AS lots_count,
+               COUNT(t.id) AS tests_count
+        FROM producers p
+        LEFT JOIN lots l ON l.producer_id = p.id
+        LEFT JOIN lot_tests t ON t.lot_id = l.id
+        GROUP BY p.id
+        ORDER BY p.created_at DESC, p.id DESC
+        """
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_producer_detail(producer_id: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    db = get_db()
+    producer = db.execute(
+        """
+        SELECT p.*,
+               COUNT(DISTINCT l.id) AS lots_count,
+               COUNT(t.id) AS tests_count
+        FROM producers p
+        LEFT JOIN lots l ON l.producer_id = p.id
+        LEFT JOIN lot_tests t ON t.lot_id = l.id
+        WHERE p.id = ?
+        GROUP BY p.id
+        """,
+        (producer_id,),
+    ).fetchone()
+    if producer is None:
+        abort(404)
+
+    lots_rows = db.execute(
+        """
+        SELECT l.*,
+               COUNT(t.id) AS tests_count,
+               AVG(t.confidence_avg) AS confidence_avg
+        FROM lots l
+        LEFT JOIN lot_tests t ON t.lot_id = l.id
+        WHERE l.producer_id = ?
+        GROUP BY l.id
+        ORDER BY l.updated_at DESC, l.id DESC
+        """,
+        (producer_id,),
+    ).fetchall()
+    return dict(producer), [decorate_lot_row(row) for row in lots_rows]
+
+
+def list_lots() -> list[dict[str, Any]]:
+    rows = get_db().execute(
+        """
+        SELECT l.*, p.name AS producer_name,
+               COUNT(t.id) AS tests_count,
+               AVG(t.confidence_avg) AS confidence_avg
+        FROM lots l
+        INNER JOIN producers p ON p.id = l.producer_id
+        LEFT JOIN lot_tests t ON t.lot_id = l.id
+        GROUP BY l.id
+        ORDER BY l.updated_at DESC, l.id DESC
+        """
+    ).fetchall()
+    return [decorate_lot_row(row) for row in rows]
+
+
+def list_completed_results() -> list[dict[str, Any]]:
+    lots = []
+    for row in get_db().execute(
+        """
+        SELECT l.*, p.name AS producer_name,
+               COUNT(t.id) AS tests_count
+        FROM lots l
+        INNER JOIN producers p ON p.id = l.producer_id
+        LEFT JOIN lot_tests t ON t.lot_id = l.id
+        GROUP BY l.id
+        HAVING COUNT(t.id) > 0
+        ORDER BY l.updated_at DESC, l.id DESC
+        """
+    ).fetchall():
+        summary = compute_lot_summary(row["id"])
+        decorated = decorate_lot_row(row)
+        decorated["summary"] = summary
+        lots.append(decorated)
+    return lots
+
+
+def get_lot_with_details(lot_id: int) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    row = get_db().execute(
+        """
+        SELECT l.*, p.name AS producer_name, p.document AS producer_document, p.location AS producer_location
+        FROM lots l
+        INNER JOIN producers p ON p.id = l.producer_id
+        WHERE l.id = ?
+        """,
+        (lot_id,),
+    ).fetchone()
+    if row is None:
+        abort(404)
+
+    tests_rows = get_db().execute(
+        """
+        SELECT *
+        FROM lot_tests
+        WHERE lot_id = ?
+        ORDER BY test_number ASC, id ASC
+        """,
+        (lot_id,),
+    ).fetchall()
+
+    tests = []
+    for test in tests_rows:
+        total = int(test["total_detected"] or 0)
+        percentages = {
+            "sano": percentage(test["sano_count"], total),
+            "con_broca": percentage(test["broca_count"], total),
+            "coco": percentage(test["coco_count"], total),
+        }
+        test_dict = dict(test)
+        test_dict["total_detected"] = total
+        test_dict["percentages"] = percentages
+        test_dict["processed_image_url"] = media_url(test["image_processed_path"])
+        test_dict["original_image_url"] = media_url(test["image_original_path"])
+        test_dict["result_json_url"] = media_url(test["result_json_path"])
+        tests.append(test_dict)
+
+    lot = decorate_lot_row(row)
+    summary = compute_lot_summary(lot_id, tests)
+    return lot, tests, summary
+
+
+def percentage(value: int | float, total: int | float) -> float:
+    if not total:
+        return 0.0
+    return round((float(value) / float(total)) * 100.0, 2)
+
+
+def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    if tests is None:
+        test_rows = get_db().execute(
+            """
+            SELECT *
+            FROM lot_tests
+            WHERE lot_id = ?
+            ORDER BY test_number ASC, id ASC
+            """,
+            (lot_id,),
+        ).fetchall()
+        tests = []
+        for test in test_rows:
+            total = int(test["total_detected"] or 0)
+            tests.append(
+                {
+                    **dict(test),
+                    "total_detected": total,
+                    "percentages": {
+                        "sano": percentage(test["sano_count"], total),
+                        "con_broca": percentage(test["broca_count"], total),
+                        "coco": percentage(test["coco_count"], total),
+                    },
+                }
             )
-            return
-        try:
-            self.model = YOLO(MODELO_PATH)
-            clases = list(self.model.names.values())
-            self.lbl_modelo_estado.config(
-                text=f"Modelo cargado | clases: {', '.join(clases)}", fg="#27ae60"
-            )
-        except Exception as e:
-            self.lbl_modelo_estado.config(text=f"Error al cargar modelo: {e}", fg="#e74c3c")
 
-    def _actualizar_camaras(self):
-        self.lbl_modelo_estado.config(text="Buscando camaras...", fg="#f0a500")
-        self.update()
-        camaras = buscar_camaras()
-        if camaras:
-            opciones = [f"Camara {i}" for i in camaras]
-            self.combo_cam["values"] = opciones
-            self.combo_cam.current(0)
-            self._indices_camaras = camaras
+    tests_count = len(tests)
+    ready = tests_count == MAX_TESTS_PER_LOT
+    counts_avg = {key: 0.0 for key in CATEGORY_LABELS}
+    pct_avg = {key: 0.0 for key in CATEGORY_LABELS}
+    variation = {key: None for key in CATEGORY_LABELS}
+    total_counts = [int(test["total_detected"]) for test in tests]
+
+    if tests_count:
+        for key in CATEGORY_LABELS:
+            field_name = {"sano": "sano_count", "con_broca": "broca_count", "coco": "coco_count"}[key]
+            counts_values = [int(test[field_name]) for test in tests]
+            pct_values = [float(test["percentages"][key]) for test in tests]
+            counts_avg[key] = round(sum(counts_values) / tests_count, 2)
+            pct_avg[key] = round(sum(pct_values) / tests_count, 2)
+            variation[key] = round(max(pct_values) - min(pct_values), 2)
+
+    consistent = False
+    consistency_message = "Aun faltan pruebas para emitir el resultado final del lote."
+    total_variation_ratio = None
+    if ready:
+        mean_total = sum(total_counts) / max(1, len(total_counts))
+        total_variation_ratio = (
+            (max(total_counts) - min(total_counts)) / mean_total if mean_total else 0.0
+        )
+        consistent = all((variation[key] or 0.0) <= CONSISTENCY_SPREAD_LIMIT for key in CATEGORY_LABELS) and (
+            total_variation_ratio <= CONSISTENCY_TOTAL_VARIATION_LIMIT
+        )
+        if consistent:
+            consistency_message = (
+                "Las tres pruebas son consistentes. El analisis final del lote se considera confiable."
+            )
         else:
-            self.combo_cam["values"] = ["Sin camaras"]
-            self._indices_camaras = []
-
-        if self.model:
-            clases = list(self.model.names.values())
-            self.lbl_modelo_estado.config(
-                text=f"Modelo cargado | clases: {', '.join(clases)}", fg="#27ae60"
+            consistency_message = (
+                "Las tres pruebas no son suficientemente consistentes. Conviene revisar la toma de muestras "
+                "antes de confiar en este analisis final."
             )
 
-    def _on_conf_change(self, val):
-        v = float(val)
-        self.lbl_conf.config(text=f"{v:.0%}")
-
-    def _iniciar(self):
-        if not self.model:
-            messagebox.showerror("Error", "El modelo no esta cargado. Ejecuta 2_train.py primero.")
-            return
-        if not self._indices_camaras:
-            messagebox.showerror("Error", "No se detectaron camaras disponibles.")
-            return
-
-        idx_sel = self.combo_cam.current()
-        cam_id = self._indices_camaras[idx_sel]
-
-        self.cap = cv2.VideoCapture(cam_id, cv2.CAP_DSHOW)
-        if not self.cap.isOpened():
-            messagebox.showerror("Error", f"No se pudo abrir la camara {cam_id}.")
-            return
-
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-
-        self.corriendo = True
-        self.btn_iniciar.config(state="disabled", bg="#444444", fg="#888888")
-        self.btn_detener.config(state="normal", bg="#e74c3c", fg="white")
-        self.combo_cam.config(state="disabled")
-
-        self._thread = threading.Thread(target=self._loop_video, daemon=True)
-        self._thread.start()
-
-    def _detener(self):
-        self.corriendo = False
-        if self.cap:
-            self.cap.release()
-            self.cap = None
-        self.btn_iniciar.config(state="normal", bg="#27ae60", fg="white")
-        self.btn_detener.config(state="disabled", bg="#444444", fg="#888888")
-        self.combo_cam.config(state="readonly")
-        self._mostrar_placeholder()
-
-    def _loop_video(self):
-        prev_t = time.time()
-        self._ultimo_frame = None
-
-        while self.corriendo:
-            ret, frame = self.cap.read()
-            if not ret:
-                break
-
-            conf_min = self.conf_var.get()
-            frame, conteos, confs_validas = analizar_frame(self.model, frame, conf_min)
-
-            now = time.time()
-            fps = 1.0 / max(now - prev_t, 1e-6)
-            prev_t = now
-
-            self._ultimo_frame = frame.copy()
-            self.after(0, self._actualizar_ui, frame, conteos, fps, confs_validas, "camara")
-
-    def _actualizar_ui(self, frame, conteos, fps, confs_validas=None, origen="camara"):
-        if not self.corriendo and fps is not None:
-            return
-
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(rgb)
-        img = img.resize((640, 480), Image.LANCZOS)
-        imgtk = ImageTk.PhotoImage(image=img)
-        self.lbl_video.imgtk = imgtk
-        self.lbl_video.configure(image=imgtk)
-
-        total = sum(conteos.values())
-        self.lbl_total.config(text=str(total))
-        for clase, lbl in self.contadores_ui.items():
-            lbl.config(text=str(conteos.get(clase, 0)))
-
-        self.lbl_fps.config(text=f"FPS: {fps:.1f}" if fps is not None else "FPS: --")
-        self.conteos = conteos
-        self.confidencias = confs_validas or []
-        self.origen_resultado = origen
-
-    def _guardar_captura(self):
-        if self._ultimo_frame is None:
-            messagebox.showinfo("Captura", "No hay imagen para capturar.")
-            return
-        self.foto_num += 1
-        nombre = f"captura_{self.foto_num:03d}.jpg"
-        cv2.imwrite(nombre, self._ultimo_frame)
-        messagebox.showinfo("Captura guardada", f"Imagen guardada como:\n{nombre}")
-
-    def _cargar_imagen(self):
-        if not self.model:
-            messagebox.showerror("Error", "El modelo no esta cargado. Ejecuta 2_train.py primero.")
-            return
-
-        ruta = filedialog.askopenfilename(
-            title="Seleccionar imagen de cafe",
-            filetypes=[("Imagenes", "*.jpg *.jpeg *.png *.bmp *.webp")],
-        )
-        if not ruta:
-            return
-
-        if self.corriendo:
-            self._detener()
-
-        imagen = cv2.imread(ruta)
-        if imagen is None:
-            messagebox.showerror("Error", "No se pudo cargar la imagen seleccionada.")
-            return
-
-        alto, ancho = imagen.shape[:2]
-        if ancho > 1920 or alto > 1080:
-            escala = min(1920 / ancho, 1080 / alto)
-            imagen = cv2.resize(imagen, (0, 0), fx=escala, fy=escala)
-
-        imagen, conteos, confs_validas = analizar_frame(self.model, imagen, self.conf_var.get())
-        self._ultimo_frame = imagen.copy()
-        self._actualizar_ui(imagen, conteos, None, confs_validas, "imagen")
-
-    def _guardar_resultado_muestra(self):
-        if self.output_json is None:
-            messagebox.showinfo("Resultado", "Esta ejecucion no fue lanzada desde el sistema web.")
-            return
-        if self._ultimo_frame is None:
-            messagebox.showwarning("Resultado", "Todavia no hay ninguna deteccion para guardar.")
-            return
-
-        self._exportar_resultado()
-        self.resultado_guardado = True
-        messagebox.showinfo(
-            "Resultado guardado",
-            "La muestra fue enviada al sistema web. Ya puedes volver al navegador.",
-        )
-
-    def _exportar_resultado(self):
-        if self.output_json is None:
-            return
-
-        self.output_json.parent.mkdir(parents=True, exist_ok=True)
-        preview_path = self.output_json.with_suffix(".jpg")
-        if self._ultimo_frame is not None:
-            cv2.imwrite(str(preview_path), self._ultimo_frame)
-
-        total = int(sum(self.conteos.values()))
-        avg_conf = float(sum(self.confidencias) / len(self.confidencias)) if self.confidencias else 0.0
-        payload = {
-            "sample_id": self.sample_id,
-            "sample_code": self.sample_code,
-            "producer_name": self.producer_name,
-            "captured_at": datetime.now().isoformat(),
-            "source": self.origen_resultado,
-            "counts": self.conteos,
-            "total_detected": total,
-            "average_confidence": avg_conf,
-            "preview_image": str(preview_path),
-            "result_saved": True,
+    dominant_category = max(pct_avg.items(), key=lambda item: item[1])[0] if tests_count else None
+    lot_projection = None
+    lot_row = get_db().execute("SELECT lot_size_kg FROM lots WHERE id = ?", (lot_id,)).fetchone()
+    if lot_row and lot_row["lot_size_kg"] and ready:
+        lot_projection = {
+            "lot_size_kg": float(lot_row["lot_size_kg"]),
+            "percentages": pct_avg,
         }
 
-        with self.output_json.open("w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
+    return {
+        "tests_count": tests_count,
+        "tests_progress": f"{tests_count}/{MAX_TESTS_PER_LOT}",
+        "ready": ready,
+        "counts_avg": counts_avg,
+        "percentages_avg": pct_avg,
+        "variation": variation,
+        "consistent": consistent,
+        "consistency_message": consistency_message,
+        "dominant_category": dominant_category,
+        "total_variation_ratio": round(total_variation_ratio * 100.0, 2) if total_variation_ratio is not None else None,
+        "lot_projection": lot_projection,
+    }
 
-    def _mostrar_placeholder(self):
-        ph = np.zeros((480, 640, 3), dtype=np.uint8)
-        ph[:] = (26, 26, 46)
-        cv2.putText(ph, "Sin camara activa", (160, 230), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (80, 80, 120), 2)
-        cv2.putText(
-            ph,
-            "Selecciona camara y presiona INICIAR",
-            (60, 270),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (60, 60, 100),
-            1,
+
+def media_url(relative_path: str | None) -> str | None:
+    if not relative_path:
+        return None
+    return url_for("media_file", rel_path=relative_path)
+
+
+def create_producer_from_form() -> tuple[bool, str | None]:
+    name = request.form.get("name", "").strip()
+    document = request.form.get("document", "").strip()
+    phone = request.form.get("phone", "").strip()
+    location = request.form.get("location", "").strip()
+    notes = request.form.get("notes", "").strip()
+
+    if not name:
+        return False, "El nombre del productor es obligatorio."
+
+    timestamp = now_iso()
+    db = get_db()
+    db.execute(
+        """
+        INSERT INTO producers (name, document, phone, location, notes, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (name, document or None, phone or None, location or None, notes or None, timestamp, timestamp),
+    )
+    db.commit()
+    return True, None
+
+
+def create_lot_from_form(producer_id_override: int | None = None) -> tuple[bool, str | None]:
+    producer_id = str(producer_id_override) if producer_id_override is not None else request.form.get("producer_id", "").strip()
+    reception_date = request.form.get("reception_date", "").strip()
+    farm_name = request.form.get("farm_name", "").strip()
+    variety = request.form.get("variety", "").strip()
+    process_type = request.form.get("process_type", "").strip()
+    harvest_year = request.form.get("harvest_year", "").strip()
+    notes = request.form.get("notes", "").strip()
+    lot_size_kg_raw = request.form.get("lot_size_kg", "").strip()
+
+    if not producer_id or not producer_id.isdigit():
+        return False, "Debes seleccionar un productor valido."
+    if not reception_date:
+        return False, "La fecha de recepcion del lote es obligatoria."
+
+    lot_size_kg = None
+    if lot_size_kg_raw:
+        try:
+            lot_size_kg = float(lot_size_kg_raw)
+        except ValueError:
+            return False, "El peso total del lote debe ser numerico."
+
+    db = get_db()
+    last_lot = db.execute("SELECT MAX(id) as max_id FROM lots").fetchone()
+    next_id = (last_lot["max_id"] or 0) + 1
+    lot_code = f"LOTE-{next_id:05d}"
+
+    timestamp = now_iso()
+    db.execute(
+        """
+        INSERT INTO lots (
+            producer_id, lot_code, reception_date, farm_name, variety, process_type, harvest_year,
+            lot_size_kg, status, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+        """,
+        (
+            int(producer_id),
+            lot_code,
+            reception_date,
+            farm_name or None,
+            variety or None,
+            process_type or None,
+            harvest_year or None,
+            lot_size_kg,
+            notes or None,
+            timestamp,
+            timestamp,
+        ),
+    )
+    db.commit()
+    return True, None
+
+
+def run_detection_for_lot(lot_id: int, upload) -> tuple[bool, str | None]:
+    if upload is None or upload.filename == "":
+        return False, "Debes subir una imagen para registrar la prueba."
+    if not allowed_file(upload.filename):
+        return False, "Formato de archivo no permitido."
+
+    db = get_db()
+    lot = db.execute(
+        """
+        SELECT l.*, p.name AS producer_name
+        FROM lots l
+        INNER JOIN producers p ON p.id = l.producer_id
+        WHERE l.id = ?
+        """,
+        (lot_id,),
+    ).fetchone()
+    if lot is None:
+        return False, "El lote no existe."
+
+    existing_tests = count_tests_for_lot(lot_id)
+    if existing_tests >= MAX_TESTS_PER_LOT:
+        return False, "Este lote ya tiene sus 3 pruebas registradas."
+
+    token = uuid.uuid4().hex[:12]
+    safe_name = secure_filename(upload.filename) or f"lote_{lot_id}_prueba_{existing_tests + 1}.jpg"
+    upload_name = f"{token}_{safe_name}"
+    result_image_name = f"{token}_resultado.jpg"
+    result_json_name = f"{token}_resultado.json"
+    upload_rel = f"internal_app/uploads/{upload_name}"
+    result_image_rel = f"internal_app/results/{result_image_name}"
+    result_json_rel = f"internal_app/results/{result_json_name}"
+    upload_path = STORAGE_DIR / upload_rel
+    result_image_path = STORAGE_DIR / result_image_rel
+    result_json_path = STORAGE_DIR / result_json_rel
+
+    upload.save(upload_path)
+    model, model_mode = detector_ia.cargar_modelo()
+
+    try:
+        result = detect_web.procesar_archivo(
+            input_path=upload_path,
+            output_json=result_json_path,
+            output_image=result_image_path,
+            sample_id=str(lot_id),
+            sample_code=lot["lot_code"],
+            producer_name=lot["producer_name"],
+            source="internal_app",
+            model=model,
+            model_mode=model_mode,
+            confidence=detector_ia.CONF_MINIMA,
         )
-        rgb = cv2.cvtColor(ph, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(rgb)
-        imgtk = ImageTk.PhotoImage(image=img)
-        self.lbl_video.imgtk = imgtk
-        self.lbl_video.configure(image=imgtk)
+    except Exception as exc:
+        upload_path.unlink(missing_ok=True)
+        result_image_path.unlink(missing_ok=True)
+        result_json_path.unlink(missing_ok=True)
+        return False, f"No se pudo procesar la imagen: {exc}"
 
-    def _al_cerrar(self):
-        if self.output_json is not None and not self.resultado_guardado and self._ultimo_frame is not None:
-            guardar = messagebox.askyesno(
-                "Guardar muestra",
-                "Deseas guardar esta deteccion para que el sistema web registre los conteos?",
-            )
-            if guardar:
-                self._exportar_resultado()
-                self.resultado_guardado = True
+    counts = result["counts"]
+    next_test = existing_tests + 1
+    timestamp = now_iso()
+    db.execute(
+        """
+        INSERT INTO lot_tests (
+            lot_id, test_number, image_original_path, image_processed_path, result_json_path, source,
+            total_detected, sano_count, broca_count, coco_count, confidence_avg, captured_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            lot_id,
+            next_test,
+            upload_rel,
+            result_image_rel,
+            result_json_rel,
+            "internal_app",
+            int(result["total_detected"]),
+            int(counts["sano"]),
+            int(counts["con_broca"]),
+            int(counts["coco"]),
+            float(result["average_confidence"]),
+            result["captured_at"],
+            timestamp,
+        ),
+    )
+    update_lot_status(db, lot_id)
+    db.commit()
+    return True, None
 
-        self.corriendo = False
-        if self.cap:
-            self.cap.release()
-        self.destroy()
+
+def register_routes(flask_app: Flask) -> None:
+    @flask_app.context_processor
+    def inject_layout_context() -> dict[str, Any]:
+        user = current_user()
+        return {
+            "current_user": dict(user) if user else None,
+        }
+
+    @flask_app.get("/login")
+    def login():
+        if session.get("user_id"):
+            return redirect(url_for("dashboard"))
+        return render_template("login.html")
+
+    @flask_app.post("/login")
+    def login_post():
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        user = get_db().execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+
+        if user is None or not verify_password(user["password_hash"], password):
+            flash("Usuario o contrasena incorrectos.", "error")
+            return render_template("login.html"), 401
+
+        session.clear()
+        session["user_id"] = user["id"]
+        next_url = request.args.get("next") or url_for("dashboard")
+        flash(f"Bienvenido, {user['full_name']}.", "success")
+        return redirect(next_url)
+
+    @flask_app.post("/logout")
+    @login_required
+    def logout():
+        session.clear()
+        flash("Sesion cerrada correctamente.", "success")
+        return redirect(url_for("login"))
+
+    @flask_app.get("/")
+    @login_required
+    def root():
+        return redirect(url_for("dashboard"))
+
+    @flask_app.get("/dashboard")
+    @login_required
+    def dashboard():
+        return render_template("dashboard.html", metrics=get_dashboard_metrics())
+
+    @flask_app.route("/producers", methods=["GET", "POST"])
+    @login_required
+    def producers():
+        if request.method == "POST":
+            ok, error = create_producer_from_form()
+            if ok:
+                flash("Productor registrado correctamente.", "success")
+                return redirect(url_for("producers"))
+            flash(error, "error")
+
+        return render_template("producers.html", producers=list_producers())
+
+    @flask_app.route("/producers/<int:producer_id>", methods=["GET", "POST"])
+    @login_required
+    def producer_detail(producer_id: int):
+        if request.method == "POST":
+            ok, error = create_lot_from_form(producer_id)
+            if ok:
+                flash("Lote registrado correctamente.", "success")
+                return redirect(url_for("producer_detail", producer_id=producer_id))
+            flash(error, "error")
+
+        producer, lots = get_producer_detail(producer_id)
+        return render_template(
+            "producer_detail.html",
+            producer=producer,
+            producer_lots=lots,
+        )
+
+    @flask_app.route("/lots", methods=["GET", "POST"])
+    @login_required
+    def lots():
+        flash("La gestion principal de lotes ahora vive dentro de cada productor.", "success")
+        return redirect(url_for("producers"))
+
+    @flask_app.get("/lots/<int:lot_id>")
+    @login_required
+    def lot_detail(lot_id: int):
+        lot, tests, summary = get_lot_with_details(lot_id)
+        return render_template("lot_detail.html", lot=lot, tests=tests, summary=summary)
+
+    @flask_app.post("/lots/<int:lot_id>/tests")
+    @login_required
+    def lot_add_test(lot_id: int):
+        ok, error = run_detection_for_lot(lot_id, request.files.get("image"))
+        if ok:
+            flash("Prueba registrada y procesada correctamente.", "success")
+        else:
+            flash(error, "error")
+        return redirect(url_for("lot_detail", lot_id=lot_id))
+
+
+    @flask_app.route("/account/password", methods=["GET", "POST"])
+    @login_required
+    def account_password():
+        user = current_user()
+        if request.method == "POST":
+            current_password = request.form.get("current_password", "")
+            new_password = request.form.get("new_password", "")
+            confirm_password = request.form.get("confirm_password", "")
+
+            if not verify_password(user["password_hash"], current_password):
+                flash("La contrasena actual no coincide.", "error")
+            elif len(new_password) < 8:
+                flash("La nueva contrasena debe tener al menos 8 caracteres.", "error")
+            elif new_password != confirm_password:
+                flash("La confirmacion de la contrasena no coincide.", "error")
+            else:
+                db = get_db()
+                db.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (generate_password_hash(new_password), user["id"]),
+                )
+                db.commit()
+                flash("Contrasena actualizada correctamente.", "success")
+                return redirect(url_for("account_password"))
+
+        return render_template("account_password.html")
+
+    @flask_app.get("/media/<path:rel_path>")
+    @login_required
+    def media_file(rel_path: str):
+        safe_path = storage_absolute(rel_path)
+        if safe_path is None:
+            abort(404)
+        try:
+            safe_path.relative_to(STORAGE_DIR.resolve())
+        except ValueError:
+            abort(404)
+        if not safe_path.exists():
+            abort(404)
+        return send_file(safe_path)
+
+
+def open_browser(url: str) -> None:
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
+def run_server(*, open_browser_on_start: bool = False, port: int = 8010) -> None:
+    url = f"http://127.0.0.1:{port}/login"
+    if open_browser_on_start:
+        Timer(1.2, open_browser, args=(url,)).start()
+    app.run(host="127.0.0.1", port=port, debug=False)
+
+
+app = create_app()
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--sample-id", type=int, default=None)
-    parser.add_argument("--sample-code", default="")
-    parser.add_argument("--producer-name", default="")
-    parser.add_argument("--output-json", default="")
-    args = parser.parse_args()
-
-    app = App(
-        sample_id=args.sample_id,
-        sample_code=args.sample_code,
-        producer_name=args.producer_name,
-        output_json=args.output_json or None,
-    )
-    app.mainloop()
+    run_server(open_browser_on_start=True)

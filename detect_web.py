@@ -8,20 +8,35 @@ Uso:
 import argparse
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
+import detector_ia
+
+def _runtime_root() -> Path:
+    if "CAFE_APP_ROOT" in os.environ:
+        return Path(os.environ["CAFE_APP_ROOT"]).resolve()
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parent
+
+
+RUNTIME_ROOT = _runtime_root()
 
 if "YOLO_CONFIG_DIR" not in os.environ:
-    os.environ["YOLO_CONFIG_DIR"] = str(Path(__file__).resolve().parent / "web" / "storage")
+    os.environ["YOLO_CONFIG_DIR"] = str((RUNTIME_ROOT / "web" / "storage").resolve())
 
 from ultralytics import YOLO
 
-MODELO_PATH = "modelo_cafe.pt"
+MODELO_PATH = RUNTIME_ROOT / "modelo_cafe.pt"
 MIN_AREA_GRANO = 700
 MAX_AREA_FRAC = 0.60
+SUPPLEMENT_MIN_CONF = 0.55
+SUPPLEMENT_IOU = 0.35
+SUPPLEMENT_MAX_EXTRA = 6
 
 COLORES_BGR = {
     "sano": (50, 205, 50),
@@ -40,6 +55,7 @@ def detectar_granos(frame: np.ndarray):
     alto, ancho = frame.shape[:2]
     area_total = alto * ancho
     min_area = max(MIN_AREA_GRANO, int(area_total * 0.00008))
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
 
     def extraer_granos(mask: np.ndarray):
         contornos, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -48,11 +64,33 @@ def detectar_granos(frame: np.ndarray):
             x, y, w, h = cv2.boundingRect(cnt)
             if w > ancho * 0.85 or h > alto * 0.85:
                 continue
-            area = w * h
-            if area < min_area:
+            bbox_area = w * h
+            if bbox_area < min_area:
                 continue
-            if area > area_total * MAX_AREA_FRAC:
+            if bbox_area > area_total * MAX_AREA_FRAC:
                 continue
+
+            contour_area = cv2.contourArea(cnt)
+            if contour_area < max(450, min_area * 0.55):
+                continue
+
+            fill_ratio = contour_area / max(1.0, float(bbox_area))
+            aspect_ratio = max(w, h) / max(1.0, min(w, h))
+            if fill_ratio < 0.28:
+                continue
+            if aspect_ratio > 2.7 and contour_area < 2500:
+                continue
+            if aspect_ratio > 3.3:
+                continue
+
+            roi_hsv = hsv[y:y + h, x:x + w]
+            mean_sat = float(np.mean(roi_hsv[:, :, 1]))
+            mean_val = float(np.mean(roi_hsv[:, :, 2]))
+            if mean_sat < 8 and mean_val > 170:
+                continue
+            if mean_sat < 5 and mean_val > 150 and contour_area < 1200:
+                continue
+
             granos_local.append((x, y, w, h))
         return granos_local
 
@@ -172,12 +210,66 @@ def clasificar_recorte(model, frame, x, y, w, h):
     recorte = recorte_rotado_desde_caja(frame, x, y, w, h)
     if recorte.size == 0:
         return None, 0.0
-    results = model(recorte, verbose=False)
+    classifier = model.get("classifier") if isinstance(model, dict) else model
+    if classifier is None:
+        return None, 0.0
+    results = classifier(recorte, verbose=False)
     probs = results[0].probs
     clase_id = int(probs.top1)
     confianza = float(probs.top1conf)
-    clase_str = model.names[clase_id]
+    clase_str = classifier.names[clase_id]
     return clase_str, confianza
+
+
+
+def calcular_iou_xyxy(box_a, box_b):
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, ax2 - ax1) * max(1, ay2 - ay1)
+    area_b = max(1, bx2 - bx1) * max(1, by2 - by1)
+    union = area_a + area_b - inter
+    return inter / union if union > 0 else 0.0
+
+
+def suplementar_detecciones(
+    frame: np.ndarray,
+    classifier,
+    detecciones_detector: list[dict],
+    conf_min: float,
+    objetivo_extra: int,
+):
+    if classifier is None:
+        return []
+    if objetivo_extra <= 0 or objetivo_extra > 3:
+        return []
+
+    cajas_detector = [tuple(int(v) for v in det["bbox"]) for det in detecciones_detector]
+    adicionales = []
+    umbral_conf = max(conf_min, SUPPLEMENT_MIN_CONF)
+
+    for (x, y, w, h) in detectar_granos(frame):
+        bbox = (x, y, x + w, y + h)
+        if any(calcular_iou_xyxy(bbox, box_det) >= SUPPLEMENT_IOU for box_det in cajas_detector):
+            continue
+
+        clase, conf = clasificar_recorte(classifier, frame, x, y, w, h)
+        if clase is None or conf < umbral_conf:
+            continue
+
+        adicionales.append({"clase": clase, "conf": float(conf), "bbox": bbox})
+
+    adicionales.sort(key=lambda det: det["conf"], reverse=True)
+    limite = min(SUPPLEMENT_MAX_EXTRA, max(0, int(objetivo_extra)))
+    return adicionales[:limite]
 
 
 def analizar_imagen(model, image_path: Path, conf_min: float):
@@ -201,18 +293,101 @@ def analizar_imagen(model, image_path: Path, conf_min: float):
             continue
 
         color = COLORES_BGR.get(clase, (200, 200, 200))
-        label = f"{ETIQUETAS.get(clase, clase)} {conf:.0%}"
         cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
-        ty = max(y - 5, th + 5)
-        cv2.rectangle(frame, (x, ty - th - 4), (x + tw + 4, ty + 2), color, -1)
-        cv2.putText(frame, label, (x + 2, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
 
         conteos[clase] += 1
         confs_validas.append(conf)
 
     promedio = float(sum(confs_validas) / len(confs_validas)) if confs_validas else 0.0
     return frame, conteos, promedio
+
+
+def elegir_mejor_resultado(resultado_detect, resultado_legacy):
+    frame_det, conteos_det, promedio_det = resultado_detect
+    frame_leg, conteos_leg, promedio_leg = resultado_legacy
+
+    total_det = int(sum(conteos_det.values()))
+    total_leg = int(sum(conteos_leg.values()))
+
+    # Preferimos el metodo legado cuando recupera algunos granos extra
+    # sin dispararse a un conteo absurdo como pasaba en los peores casos.
+    limite_leg = max(total_det + 6, int(total_det * 1.6))
+    legado_usable = (
+        total_leg > total_det
+        and total_leg <= limite_leg
+        and promedio_leg >= max(0.45, promedio_det - 0.12)
+    )
+
+    if legado_usable:
+        return frame_leg, conteos_leg, promedio_leg, "legacy_classify"
+    return frame_det, conteos_det, promedio_det, "detect_hybrid"
+
+
+def procesar_archivo(
+    input_path: Path,
+    output_json: Path,
+    output_image: Path,
+    sample_id: str = "",
+    sample_code: str = "",
+    producer_name: str = "",
+    source: str = "web",
+    confidence: float = detector_ia.CONF_MINIMA,
+    model=None,
+    model_mode: str | None = None,
+):
+    model, model_mode = (model, model_mode) if model is not None and model_mode is not None else detector_ia.cargar_modelo()
+    selected_mode = model_mode
+
+    if str(model_mode).startswith("detect") or str(model_mode) == "hybrid":
+        frame = cv2.imread(str(input_path))
+        if frame is None:
+            raise RuntimeError("No se pudo leer la imagen de entrada.")
+        alto, ancho = frame.shape[:2]
+        if ancho > 1920 or alto > 1080:
+            escala = min(1920 / ancho, 1080 / alto)
+            frame = cv2.resize(frame, (0, 0), fx=escala, fy=escala)
+        detecciones_det = detector_ia.predecir_detecciones(model, frame.copy(), confidence)
+        frame, conteos, confs_validas = detector_ia.resumir_detecciones(frame.copy(), detecciones_det)
+        promedio = float(sum(confs_validas) / len(confs_validas)) if confs_validas else 0.0
+        detecciones_payload = [
+            {
+                "clase": det["clase"],
+                "conf": float(det["conf"]),
+                "x1": int(det["bbox"][0]),
+                "y1": int(det["bbox"][1]),
+                "x2": int(det["bbox"][2]),
+                "y2": int(det["bbox"][3]),
+            }
+            for det in detecciones_det
+        ]
+    else:
+        frame, conteos, promedio = analizar_imagen(model, input_path, confidence)
+        detecciones_payload = []
+
+    output_image.parent.mkdir(parents=True, exist_ok=True)
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output_image), frame)
+
+    payload = {
+        "sample_id": sample_id,
+        "sample_code": sample_code,
+        "producer_name": producer_name,
+        "captured_at": datetime.now().isoformat(),
+        "source": source,
+        "model_mode": model_mode,
+        "selected_mode": selected_mode,
+        "counts": conteos,
+        "total_detected": int(sum(conteos.values())),
+        "average_confidence": promedio,
+        "detections": detecciones_payload,
+        "preview_image": str(output_image.resolve()),
+        "result_saved": True,
+    }
+
+    with output_json.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+
+    return payload
 
 
 def main():
@@ -224,38 +399,22 @@ def main():
     parser.add_argument("--sample-code", default="")
     parser.add_argument("--producer-name", default="")
     parser.add_argument("--source", default="web")
-    parser.add_argument("--confidence", type=float, default=0.50)
+    parser.add_argument("--confidence", type=float, default=detector_ia.CONF_MINIMA)
     args = parser.parse_args()
 
-    model_path = Path(MODELO_PATH)
-    if not model_path.exists():
-        raise RuntimeError("No se encontro modelo_cafe.pt")
-
-    model = YOLO(str(model_path))
-    frame, conteos, promedio = analizar_imagen(model, Path(args.input), args.confidence)
-
-    output_image = Path(args.output_image)
-    output_json = Path(args.output_json)
-    output_image.parent.mkdir(parents=True, exist_ok=True)
-    output_json.parent.mkdir(parents=True, exist_ok=True)
-
-    cv2.imwrite(str(output_image), frame)
-
-    payload = {
-        "sample_id": args.sample_id,
-        "sample_code": args.sample_code,
-        "producer_name": args.producer_name,
-        "captured_at": datetime.now().isoformat(),
-        "source": args.source,
-        "counts": conteos,
-        "total_detected": int(sum(conteos.values())),
-        "average_confidence": promedio,
-        "preview_image": str(output_image.resolve()),
-        "result_saved": True,
-    }
-
-    with output_json.open("w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    model, model_mode = detector_ia.cargar_modelo()
+    procesar_archivo(
+        input_path=Path(args.input),
+        output_json=Path(args.output_json),
+        output_image=Path(args.output_image),
+        sample_id=args.sample_id,
+        sample_code=args.sample_code,
+        producer_name=args.producer_name,
+        source=args.source,
+        confidence=args.confidence,
+        model=model,
+        model_mode=model_mode,
+    )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ingreso | Analisis de Cafe</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body class="login-body">
+  <main class="login-layout">
+    <div class="login-hero animate-fade-up" style="animation-delay: 0.1s;">
+      <img src="{{ url_for('static', filename='img/Login_image.jpeg') }}?v=2" alt="Finca de Cafe">
+    </div>
+    <div class="login-form-container animate-fade-up" style="animation-delay: 0.2s; background: #ffffff;">
+      <section class="login-card" style="padding: 40px; text-align: center; max-width: 480px; width: 100%;">
+        
+        <!-- Logo SVG Approximation -->
+        <svg width="80" height="60" viewBox="0 0 100 80" fill="none" xmlns="http://www.w3.org/2000/svg" style="margin: 0 auto 16px;">
+          <!-- Mountains -->
+          <path d="M50 15 L20 45 H80 Z" fill="#2E4A35" />
+          <path d="M30 35 L10 55 H50 Z" fill="#5C4033" />
+          <path d="M70 35 L50 55 H90 Z" fill="#5C4033" />
+          <!-- Coffee Beans (Stylized) -->
+          <ellipse cx="45" cy="40" rx="6" ry="10" transform="rotate(-30 45 40)" fill="#8B5A2B" />
+          <path d="M43 35 C45 40, 43 45, 47 45" stroke="#3E2723" stroke-width="1.5" fill="none"/>
+          <ellipse cx="55" cy="40" rx="6" ry="10" transform="rotate(30 55 40)" fill="#8B5A2B" />
+          <path d="M53 45 C57 45, 55 40, 57 35" stroke="#3E2723" stroke-width="1.5" fill="none"/>
+          <!-- Base arcs -->
+          <path d="M15 65 Q50 80 85 65" stroke="#5C4033" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <path d="M25 72 Q50 83 75 72" stroke="#8B5A2B" stroke-width="3" fill="none" stroke-linecap="round"/>
+        </svg>
+
+        <p style="font-size: 0.75rem; font-weight: 600; letter-spacing: 1.5px; text-transform: uppercase; color: #4a4a4a; margin: 0 0 4px;">Cooperativa Agraria Cafetalera</p>
+        <h1 style="font-family: Georgia, serif; font-size: 2.2rem; font-weight: 700; color: #1E4633; margin: 0 0 12px; letter-spacing: 0.5px;">BAGUA GRANDE</h1>
+        <div style="width: 60px; height: 2px; background: #C49F60; margin: 0 auto 24px;"></div>
+
+        <h2 style="font-size: 1.4rem; font-weight: 600; color: #1a1a1a; margin: 0 0 8px;">Bienvenido</h2>
+        <p style="color: #666; font-size: 0.95rem; margin: 0 0 32px; line-height: 1.5; max-width: 380px; margin-inline: auto;">
+          Ingresa tus credenciales para acceder al sistema de detección de broca en el café.
+        </p>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <div class="flash-stack" style="text-align: left; margin-bottom: 24px;">
+              {% for category, message in messages %}
+                <div class="flash flash--{{ category }}">{{ message }}</div>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endwith %}
+
+        <form method="post" style="text-align: left;">
+          <div style="margin-bottom: 20px;">
+            <label style="display: block; font-size: 0.9rem; font-weight: 600; color: #1a1a1a; margin-bottom: 8px;">Usuario</label>
+            <div style="position: relative;">
+              <div style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #888; display: flex; align-items: center;">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+              </div>
+              <input type="text" name="username" placeholder="Ingresa tu usuario" autocomplete="username" required 
+                style="width: 100%; padding: 14px 16px 14px 46px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 0.95rem; outline: none; transition: border-color 0.2s;">
+            </div>
+          </div>
+
+          <div style="margin-bottom: 24px;">
+            <label style="display: block; font-size: 0.9rem; font-weight: 600; color: #1a1a1a; margin-bottom: 8px;">Contraseña</label>
+            <div style="position: relative;">
+              <div style="position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #888; display: flex; align-items: center;">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+              </div>
+              <input type="password" name="password" placeholder="Ingresa tu contraseña" autocomplete="current-password" required 
+                style="width: 100%; padding: 14px 46px 14px 46px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 0.95rem; outline: none; transition: border-color 0.2s;">
+              <div style="position: absolute; right: 16px; top: 50%; transform: translateY(-50%); color: #888; cursor: pointer; display: flex; align-items: center;" onclick="const p = this.previousElementSibling; p.type = p.type === 'password' ? 'text' : 'password';">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              </div>
+            </div>
+          </div>
+
+          <button type="submit" style="width: 100%; padding: 14px; background: #26432C; color: white; border: none; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; display: flex; justify-content: center; align-items: center; gap: 8px; transition: background 0.2s;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" y1="12" x2="3" y2="12"></line></svg>
+            Iniciar sesión
+          </button>
+        </form>
+
+        <div style="display: flex; align-items: center; margin: 32px 0; color: #ccc;">
+          <div style="flex: 1; height: 1px; background: #eee;"></div>
+          <span style="padding: 0 16px; font-size: 0.85rem; color: #888;">o</span>
+          <div style="flex: 1; height: 1px; background: #eee;"></div>
+        </div>
+
+        <a href="#" onclick="document.getElementById('modal-forgot-password').classList.add('is-active'); return false;" style="color: #666; text-decoration: none; font-size: 0.95rem; display: inline-flex; align-items: center; gap: 6px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          ¿Olvidaste tu contraseña?
+        </a>
+      </section>
+    </div>
+  </main>
+
+  <!-- Modal Recuperar Contraseña -->
+  <div id="modal-forgot-password" class="ui-modal">
+    <div class="ui-modal-content" style="max-width: 400px; text-align: center; padding: 40px 24px;">
+      <button type="button" class="ui-modal-close" onclick="document.getElementById('modal-forgot-password').classList.remove('is-active')">&times;</button>
+      <div style="margin-bottom: 20px; color: #1E4633;">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></svg>
+      </div>
+      <h3 style="font-size: 1.5rem; color: #1a1a1a; margin-bottom: 12px;">Recuperar contraseña</h3>
+      <p style="color: #666; font-size: 0.95rem; line-height: 1.5; margin-bottom: 24px;">
+        Por motivos de seguridad, este sistema interno no cuenta con recuperación automática por correo. <br><br>
+        Por favor, contacta al <strong>Administrador del Sistema</strong> o al equipo de Soporte Técnico para generar una nueva contraseña de acceso.
+      </p>
+      <button type="button" class="btn btn--primary" style="width: 100%;" onclick="document.getElementById('modal-forgot-password').classList.remove('is-active')">Entendido</button>
+    </div>
+  </div>
+</body>
+</html>

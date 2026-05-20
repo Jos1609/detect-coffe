@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+
+{% block title %}Lote {{ lot.lot_code }} | Analisis de Cafe{% endblock %}
+{% block kicker %}Detalle del lote{% endblock %}
+{% block page_title %}Lote {{ lot.lot_code }}{% endblock %}
+
+{% block content %}
+<section class="hero-card animate-fade-up">
+  <div>
+    <p class="hero-card__label">Productor</p>
+    <h3>{{ lot.producer_name }}</h3>
+    <p>{{ lot.producer_location or 'Ubicacion no registrada' }}</p>
+  </div>
+  <div class="hero-card__meta">
+    <div><span>Pruebas</span><strong>{{ summary.tests_progress }}</strong></div>
+    <div><span>Estado</span><strong>{% if summary.ready %}Final listo{% else %}Pendiente{% endif %}</strong></div>
+    <div><span>Confiabilidad</span><strong>{% if summary.ready and summary.consistent %}Confiable{% elif summary.ready %}Revisar{% else %}En proceso{% endif %}</strong></div>
+  </div>
+</section>
+
+<div class="page-toolbar animate-fade-up" style="margin-top: 32px; animation-delay: 0.1s;">
+  <div>
+    <h2 style="margin:0; font-size:1.6rem; font-weight:700;">Pruebas Analizadas</h2>
+    <p style="margin:4px 0 0; color:var(--muted);">Visualización, conteos y confianza de las pruebas realizadas.</p>
+  </div>
+  <div style="display:flex; gap:12px;">
+    {% if summary.tests_count < 3 %}
+    <button type="button" class="btn btn--primary" onclick="document.getElementById('modal-test').classList.add('is-active')">
+      + Subir Nueva Prueba
+    </button>
+    {% else %}
+    <span class="badge badge--success" style="padding: 10px 16px; font-size: 0.95rem;">Lote Completado (3/3)</span>
+    {% endif %}
+  </div>
+</div>
+
+<section class="page-content animate-fade-up" style="animation-delay: 0.2s;">
+  <!-- Leyenda Visual -->
+  <div class="visual-legend" style="display: flex; flex-wrap: wrap; gap: 20px; margin-bottom: 24px; padding: 16px 24px; background: rgba(255,255,255,0.6); border-radius: var(--radius-lg); border: 1px solid rgba(107,63,36,0.08); box-shadow: 0 4px 12px rgba(0,0,0,0.02);">
+    <div class="legend-item" style="display: flex; align-items: center; gap: 8px; font-size: 0.9rem; font-weight: 600; color: #2c3e50;"><div class="legend-color sano" style="width: 14px; height: 14px; border-radius: 4px; border: 2px solid rgba(0,0,0,0.1); background: #27ae60;"></div> Sano</div>
+    <div class="legend-item" style="display: flex; align-items: center; gap: 8px; font-size: 0.9rem; font-weight: 600; color: #2c3e50;"><div class="legend-color con_broca" style="width: 14px; height: 14px; border-radius: 4px; border: 2px solid rgba(0,0,0,0.1); background: #e74c3c;"></div> Con Broca</div>
+    <div class="legend-item" style="display: flex; align-items: center; gap: 8px; font-size: 0.9rem; font-weight: 600; color: #2c3e50;"><div class="legend-color coco" style="width: 14px; height: 14px; border-radius: 4px; border: 2px solid rgba(0,0,0,0.1); background: #f1c40f;"></div> Coco</div>
+  </div>
+
+  <div class="test-grid">
+    {% for test in tests %}
+    <article class="test-card" style="transition: transform 0.2s; cursor: default;">
+      <div class="test-card__header">
+        <div>
+          <span class="badge badge--dark">Prueba {{ test.test_number }}/3</span>
+          <h4 style="margin-top: 8px;">Detectados: {{ test.total_detected }}</h4>
+        </div>
+        <div class="confidence-pill">Confianza {{ "%.1f"|format((test.confidence_avg or 0) * 100) }}%</div>
+      </div>
+      {% if test.processed_image_url %}
+      <a href="{{ test.processed_image_url }}" target="_blank" rel="noopener">
+        <img src="{{ test.processed_image_url }}" alt="Resultado procesado prueba {{ test.test_number }}" class="result-image" style="box-shadow: 0 8px 16px rgba(0,0,0,0.08); transition: transform 0.2s;">
+      </a>
+      {% endif %}
+      <div class="result-metrics">
+        {% for key, label in category_labels.items() %}
+        <div class="result-metric" style="box-shadow: 0 2px 8px rgba(0,0,0,0.03);">
+          <strong>{{ label }}</strong>
+          <span>
+            {% if key == 'sano' %}{{ test.sano_count }}
+            {% elif key == 'con_broca' %}{{ test.broca_count }}
+            {% else %}{{ test.coco_count }}{% endif %}
+          </span>
+          <small>{{ test.percentages[key] }}%</small>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="test-card__footer">
+        <span>{{ test.captured_at }}</span>
+        <div class="test-links">
+          {% if test.original_image_url %}<a href="{{ test.original_image_url }}" class="text-link" target="_blank" rel="noopener">Original</a>{% endif %}
+          {% if test.result_json_url %}<a href="{{ test.result_json_url }}" class="text-link" target="_blank" rel="noopener">JSON</a>{% endif %}
+        </div>
+      </div>
+    </article>
+    {% else %}
+    <div style="grid-column: 1 / -1;">
+      <div class="empty-state" style="text-align:center; padding:50px 20px; background: rgba(255,255,255,0.6); box-shadow: 0 8px 24px rgba(60,31,12,0.05);">
+        <div style="font-size:3.5rem; margin-bottom:12px; opacity:0.8;">📸</div>
+        <h4 style="margin:0 0 8px; font-size:1.2rem; color:var(--brand-strong);">Aún no hay pruebas en este lote</h4>
+        <p style="margin:0 0 20px; color:var(--muted);">Sube la primera imagen para que la IA la analice.</p>
+        <button type="button" class="btn btn--secondary" onclick="document.getElementById('modal-test').classList.add('is-active')">
+          Añadir Primera Prueba
+        </button>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<div class="page-toolbar animate-fade-up" style="margin-top: 32px; animation-delay: 0.3s;">
+  <div>
+    <h2 style="margin:0; font-size:1.6rem; font-weight:700;">Detalles del Lote</h2>
+  </div>
+</div>
+
+<section class="summary-grid animate-fade-up" style="animation-delay: 0.4s;">
+  <article class="panel">
+    <div class="panel__header">
+      <div>
+        <h3>Datos del lote</h3>
+        <p>Informacion general usada en el seguimiento del analisis.</p>
+      </div>
+    </div>
+    <dl class="meta-grid">
+      <div><dt>Codigo</dt><dd>{{ lot.lot_code }}</dd></div>
+      <div><dt>Recepcion</dt><dd>{{ lot.reception_date }}</dd></div>
+      <div><dt>Finca</dt><dd>{{ lot.farm_name or 'Sin dato' }}</dd></div>
+      <div><dt>Variedad</dt><dd>{{ lot.variety or 'Sin dato' }}</dd></div>
+      <div><dt>Proceso</dt><dd>{{ lot.process_type or 'Sin dato' }}</dd></div>
+      <div><dt>Cosecha</dt><dd>{{ lot.harvest_year or 'Sin dato' }}</dd></div>
+      <div><dt>Peso del lote</dt><dd>{% if lot.lot_size_kg %}{{ lot.lot_size_kg }} kg{% else %}No registrado{% endif %}</dd></div>
+      <div><dt>Notas</dt><dd>{{ lot.notes or 'Sin notas' }}</dd></div>
+    </dl>
+  </article>
+
+  <article class="panel">
+    <div class="panel__header">
+      <div>
+        <h3>Resumen del analisis</h3>
+        <p>Promedio, variacion y consistencia entre las 3 pruebas del lote.</p>
+      </div>
+    </div>
+    <div class="analysis-state {% if summary.ready and summary.consistent %}analysis-state--good{% elif summary.ready %}analysis-state--warn{% endif %}">
+      {{ summary.consistency_message }}
+    </div>
+    <div class="metrics-stack">
+      {% for key, label in category_labels.items() %}
+      <div class="metric-row">
+        <div>
+          <strong>{{ label }}</strong>
+          <span>Promedio {{ summary.counts_avg[key] }} granos detectados</span>
+        </div>
+        <div class="metric-row__values">
+          <span>{{ summary.percentages_avg[key] }}%</span>
+          <small>Variacion {{ summary.variation[key] if summary.variation[key] is not none else '--' }} pts</small>
+        </div>
+      </div>
+      {% endfor %}
+      <div class="metric-row">
+        <div>
+          <strong>Pruebas registradas</strong>
+          <span>Control obligatorio por lote</span>
+        </div>
+        <div class="metric-row__values">
+          <span>{{ summary.tests_progress }}</span>
+          <small>{% if summary.total_variation_ratio is not none %}Variacion total {{ summary.total_variation_ratio }}%{% else %}Aun sin variacion final{% endif %}</small>
+        </div>
+      </div>
+    </div>
+    {% if summary.lot_projection %}
+    <div class="projection-box">
+      Sobre {{ summary.lot_projection.lot_size_kg }} kg del lote, la proyeccion porcentual promedio es:
+      {% for key, label in category_labels.items() %}
+        {{ label }} {{ summary.lot_projection.percentages[key] }}{% if not loop.last %}, {% endif %}
+      {% endfor %}.
+    </div>
+    {% endif %}
+  </article>
+</section>
+
+<!-- Modal for New Test -->
+<div id="modal-test" class="ui-modal">
+  <div class="ui-modal-content">
+    <button type="button" class="ui-modal-close" onclick="document.getElementById('modal-test').classList.remove('is-active')">&times;</button>
+    <div class="ui-modal-header">
+      <h3>Subir nueva prueba</h3>
+      <p>Selecciona o toma una foto para que la IA procese los granos.</p>
+    </div>
+    <form method="post" action="{{ url_for('lot_add_test', lot_id=lot.id) }}" enctype="multipart/form-data" class="upload-bar" style="display:flex; flex-direction:column; gap:16px;">
+      <input type="file" name="image" accept="image/*" capture="environment" required style="padding:16px; border:2px dashed var(--brand); border-radius:var(--radius-lg); width:100%; cursor:pointer; background:rgba(107,63,36,0.03);">
+      <button type="submit" class="btn btn--primary" style="width:100%; padding:14px; font-size:1.1rem;">Procesar Imagen</button>
+    </form>
+  </div>
+</div>
+
+<!-- Loading Modal -->
+<div id="loading-modal" class="modal-overlay">
+  <div class="modal-content">
+    <div class="spinner"></div>
+    <h3>Procesando imagen</h3>
+    <p>El modelo de inteligencia artificial está analizando los granos. Esto puede tardar unos segundos...</p>
+  </div>
+</div>
+
+<script>
+  const form = document.querySelector('.upload-bar');
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      if (form.checkValidity()) {
+        document.getElementById('loading-modal').classList.add('is-active');
+      }
+    });
+  }
+</script>
+{% endblock %}

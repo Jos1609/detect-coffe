@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+
+{% block title %}Productores | Analisis de Cafe{% endblock %}
+{% block kicker %}Base maestra{% endblock %}
+{% block page_title %}Productores{% endblock %}
+
+{% block content %}
+<div class="page-toolbar animate-fade-up">
+  <div>
+    <h2 style="margin:0; font-size:1.8rem; font-weight:700;">Listado de Productores</h2>
+    <p style="margin:4px 0 0; color:var(--muted);">Gestión de productores y lotes asociados.</p>
+  </div>
+  <button type="button" class="btn btn--primary" onclick="document.getElementById('modal-producer').classList.add('is-active')">
+    + Nuevo Productor
+  </button>
+</div>
+
+<section class="page-content animate-fade-up" style="animation-delay: 0.1s;">
+  <article class="panel">
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Documento</th>
+            <th>Ubicacion</th>
+            <th>Lotes</th>
+            <th>Pruebas</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for producer in producers %}
+          <tr>
+            <td>
+              <div style="display:flex; align-items:center; gap:12px;">
+                <div style="width:36px; height:36px; border-radius:50%; background:rgba(107,63,36,0.1); color:var(--brand-strong); display:flex; align-items:center; justify-content:center; font-weight:bold;">
+                  {{ producer.name[:1] | upper }}
+                </div>
+                <strong>{{ producer.name }}</strong>
+              </div>
+            </td>
+            <td style="vertical-align:middle;">{{ producer.document or 'Sin dato' }}</td>
+            <td style="vertical-align:middle;">{{ producer.location or 'Sin dato' }}</td>
+            <td style="vertical-align:middle;">{{ producer.lots_count }}</td>
+            <td style="vertical-align:middle;">{{ producer.tests_count }}</td>
+            <td style="vertical-align:middle;"><a href="{{ url_for('producer_detail', producer_id=producer.id) }}" class="text-link">Ver lotes &rarr;</a></td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="6" style="border:none;">
+              <div class="empty-state" style="text-align:center; padding:50px 20px;">
+                <div style="font-size:3.5rem; margin-bottom:12px; opacity:0.8;">🌾</div>
+                <h4 style="margin:0 0 8px; font-size:1.2rem; color:var(--brand-strong);">No hay productores registrados</h4>
+                <p style="margin:0 0 20px; color:var(--muted);">Agrega tu primer productor para comenzar a registrar lotes y pruebas analizadas.</p>
+                <button type="button" class="btn btn--secondary" onclick="document.getElementById('modal-producer').classList.add('is-active')">
+                  Registrar Productor
+                </button>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+</section>
+
+<!-- Modal for New Producer -->
+<div id="modal-producer" class="ui-modal">
+  <div class="ui-modal-content">
+    <button class="ui-modal-close" onclick="document.getElementById('modal-producer').classList.remove('is-active')">&times;</button>
+    <div class="ui-modal-header">
+      <h3>Registrar productor</h3>
+      <p>Guarda los datos base del productor para asociar lotes y análisis.</p>
+    </div>
+    <form method="post" class="form-grid">
+      <label class="field">
+        <span>Nombre o razón identificable</span>
+        <input type="text" name="name" required>
+      </label>
+      <label class="field">
+        <span>Documento</span>
+        <input type="text" name="document">
+      </label>
+      <label class="field">
+        <span>Teléfono</span>
+        <input type="text" name="phone">
+      </label>
+      <label class="field">
+        <span>Ubicación</span>
+        <input type="text" name="location">
+      </label>
+      <label class="field field--full">
+        <span>Notas</span>
+        <textarea name="notes" rows="4"></textarea>
+      </label>
+      <button type="submit" class="btn btn--primary" style="grid-column: 1 / -1; margin-top:8px;">Guardar productor</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

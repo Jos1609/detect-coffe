@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Sistema interno de cafe{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar__brand">
+        <div class="sidebar__logo">CA</div>
+        <div>
+          <p class="sidebar__eyebrow">Sistema interno</p>
+          <h1>Analisis de Cafe</h1>
+        </div>
+      </div>
+
+      <nav class="sidebar__nav">
+        <a href="{{ url_for('dashboard') }}" class="nav-link {% if request.endpoint == 'dashboard' %}is-active{% endif %}">
+          <span>Dashboard</span>
+        </a>
+        <a href="{{ url_for('producers') }}" class="nav-link {% if request.endpoint in ('producers', 'producer_detail', 'lot_detail', 'lot_add_test', 'lots') %}is-active{% endif %}">
+          <span>Productores y lotes</span>
+        </a>
+
+        <a href="{{ url_for('account_password') }}" class="nav-link {% if request.endpoint == 'account_password' %}is-active{% endif %}">
+          <span>Seguridad</span>
+        </a>
+      </nav>
+
+      <div class="sidebar__footer">
+        <div class="user-chip">
+          <strong>{{ current_user.full_name if current_user else 'Usuario' }}</strong>
+          <span>{{ current_user.username if current_user else '' }}</span>
+        </div>
+        <form method="post" action="{{ url_for('logout') }}">
+          <button type="submit" class="btn btn--ghost btn--full">Cerrar sesion</button>
+        </form>
+      </div>
+    </aside>
+
+    <div class="content">
+      <header class="topbar">
+        <button type="button" class="sidebar-toggle" id="sidebar-toggle">Menu</button>
+        <div>
+          <p class="page-kicker">{% block kicker %}Operacion interna{% endblock %}</p>
+          <h2>{% block page_title %}Panel{% endblock %}</h2>
+        </div>
+      </header>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <section class="flash-stack">
+            {% for category, message in messages %}
+              <div class="flash flash--{{ category }}">{{ message }}</div>
+            {% endfor %}
+          </section>
+        {% endif %}
+      {% endwith %}
+
+      <main class="page-content">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

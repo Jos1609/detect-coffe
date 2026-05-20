@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard | Analisis de Cafe{% endblock %}
+{% block kicker %}Resumen operativo{% endblock %}
+{% block page_title %}Dashboard{% endblock %}
+
+{% block content %}
+<section class="stats-grid">
+  <article class="stat-card">
+    <span>Productores</span>
+    <strong>{{ metrics.producers }}</strong>
+  </article>
+  <article class="stat-card">
+    <span>Lotes registrados</span>
+    <strong>{{ metrics.lots }}</strong>
+  </article>
+  <article class="stat-card">
+    <span>Lotes pendientes</span>
+    <strong>{{ metrics.pending_lots }}</strong>
+  </article>
+  <article class="stat-card">
+    <span>Pruebas procesadas</span>
+    <strong>{{ metrics.tests }}</strong>
+  </article>
+</section>
+
+<section class="panel">
+  <div class="panel__header">
+    <div>
+      <h3>Flujo actual</h3>
+      <p>Cada lote requiere exactamente 3 pruebas para emitir un resultado final.</p>
+    </div>
+    <a href="{{ url_for('producers') }}" class="btn btn--secondary">Ir a productores</a>
+  </div>
+  <div class="info-banner">
+    <strong>Regla activa:</strong>
+    <span>El sistema bloquea una cuarta prueba y evalua consistencia entre porcentajes antes de marcar un analisis como confiable.</span>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel__header">
+    <div>
+      <h3>Lotes recientes</h3>
+      <p>Vista rapida del estado de trabajo del laboratorio interno.</p>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Lote</th>
+          <th>Productor</th>
+          <th>Pruebas</th>
+          <th>Estado</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for lot in metrics.recent_lots %}
+        <tr>
+          <td>{{ lot.lot_code }}</td>
+          <td>{{ lot.producer_name }}</td>
+          <td>{{ lot.tests_progress }}</td>
+          <td><span class="badge {% if lot.tests_count >= 3 %}badge--success{% else %}badge--warning{% endif %}">{{ lot.status_label }}</span></td>
+          <td><a href="{{ url_for('lot_detail', lot_id=lot.id) }}" class="text-link">Abrir detalle</a></td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="5">Todavia no hay lotes registrados.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

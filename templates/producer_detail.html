@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+
+{% block title %}{{ producer.name }} | Productor{% endblock %}
+{% block kicker %}Productor y lotes{% endblock %}
+{% block page_title %}{{ producer.name }}{% endblock %}
+
+{% block content %}
+<section class="hero-card">
+  <div>
+    <p class="hero-card__label">Productor</p>
+    <h3>{{ producer.name }}</h3>
+    <p>{{ producer.location or 'Ubicacion no registrada' }}</p>
+  </div>
+  <div class="hero-card__meta">
+    <div><span>Documento</span><strong>{{ producer.document or 'Sin dato' }}</strong></div>
+    <div><span>Lotes</span><strong>{{ producer.lots_count }}</strong></div>
+    <div><span>Pruebas</span><strong>{{ producer.tests_count }}</strong></div>
+  </div>
+</section>
+
+<div class="page-toolbar animate-fade-up" style="margin-top: 32px;">
+  <div>
+    <h2 style="margin:0; font-size:1.6rem; font-weight:700;">Lotes Registrados</h2>
+    <p style="margin:4px 0 0; color:var(--muted);">Haz clic en un lote para registrar pruebas y revisar el análisis.</p>
+  </div>
+  <div style="display:flex; gap:12px;">
+    <a href="{{ url_for('producers') }}" class="btn btn--secondary">Volver</a>
+    <button type="button" class="btn btn--primary" onclick="document.getElementById('modal-lot').classList.add('is-active')">
+      + Nuevo Lote
+    </button>
+  </div>
+</div>
+
+<section class="page-content animate-fade-up" style="animation-delay: 0.1s;">
+  <article class="panel">
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Lote</th>
+            <th>Recepcion</th>
+            <th>Variedad</th>
+            <th>Pruebas</th>
+            <th>Estado</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for lot in producer_lots %}
+          <tr>
+            <td style="vertical-align:middle;"><strong>{{ lot.lot_code }}</strong></td>
+            <td style="vertical-align:middle;">{{ lot.reception_date }}</td>
+            <td style="vertical-align:middle;">{{ lot.variety or 'Sin dato' }}</td>
+            <td style="vertical-align:middle;">{{ lot.tests_progress }}</td>
+            <td style="vertical-align:middle;"><span class="badge {% if lot.tests_count >= 3 %}badge--success{% else %}badge--warning{% endif %}">{{ lot.status_label }}</span></td>
+            <td style="vertical-align:middle;"><a href="{{ url_for('lot_detail', lot_id=lot.id) }}" class="text-link">Abrir lote &rarr;</a></td>
+          </tr>
+          {% else %}
+          <tr>
+            <td colspan="6" style="border:none;">
+              <div class="empty-state" style="text-align:center; padding:40px 20px;">
+                <div style="font-size:3rem; margin-bottom:12px; opacity:0.8;">📦</div>
+                <h4 style="margin:0 0 8px; font-size:1.2rem; color:var(--brand-strong);">Este productor no tiene lotes</h4>
+                <p style="margin:0 0 20px; color:var(--muted);">Registra un lote para empezar a cargarle pruebas de café.</p>
+                <button type="button" class="btn btn--secondary" onclick="document.getElementById('modal-lot').classList.add('is-active')">
+                  Registrar primer lote
+                </button>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </article>
+</section>
+
+<!-- Modal for New Lot -->
+<div id="modal-lot" class="ui-modal">
+  <div class="ui-modal-content" style="max-width: 640px;">
+    <button type="button" class="ui-modal-close" onclick="document.getElementById('modal-lot').classList.remove('is-active')">&times;</button>
+    <div class="ui-modal-header">
+      <h3>Registrar lote</h3>
+      <p>Todo el flujo de análisis se organiza desde el productor hacia sus lotes.</p>
+    </div>
+    <form method="post" class="form-grid">
+      <label class="field">
+        <span>Fecha de recepcion</span>
+        <input type="date" name="reception_date" required>
+      </label>
+      <label class="field">
+        <span>Finca o procedencia</span>
+        <input type="text" name="farm_name">
+      </label>
+      <label class="field">
+        <span>Variedad</span>
+        <input type="text" name="variety">
+      </label>
+      <label class="field">
+        <span>Proceso</span>
+        <input type="text" name="process_type" placeholder="Lavado, honey, natural...">
+      </label>
+      <label class="field">
+        <span>Campana o cosecha</span>
+        <input type="text" name="harvest_year">
+      </label>
+      <label class="field">
+        <span>Peso total del lote (kg, opcional)</span>
+        <input type="number" step="0.01" min="0" name="lot_size_kg">
+      </label>
+      <label class="field">
+        <span>Telefono</span>
+        <input type="text" value="{{ producer.phone or '' }}" disabled>
+      </label>
+      <label class="field field--full">
+        <span>Notas</span>
+        <textarea name="notes" rows="3"></textarea>
+      </label>
+      <button type="submit" class="btn btn--primary" style="grid-column: 1 / -1; margin-top:12px;">Guardar lote</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
