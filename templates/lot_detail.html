@@ -123,7 +123,7 @@
     <div class="panel__header">
       <div>
         <h3>Resumen del analisis</h3>
-        <p>Promedio, variacion y consistencia entre las 3 pruebas del lote.</p>
+        <p>Porcentaje global por suma de granos, variacion entre fotos y consistencia final del lote.</p>
       </div>
     </div>
     <div class="analysis-state {% if summary.ready and summary.consistent %}analysis-state--good{% elif summary.ready %}analysis-state--warn{% endif %}">
@@ -149,13 +149,23 @@
         </div>
         <div class="metric-row__values">
           <span>{{ summary.tests_progress }}</span>
-          <small>{% if summary.total_variation_ratio is not none %}Variacion total {{ summary.total_variation_ratio }}%{% else %}Aun sin variacion final{% endif %}</small>
+          <small>{% if summary.total_variation_ratio is not none %}Variacion total {{ summary.total_variation_ratio }}% de un limite de 60.0%{% else %}Aun sin variacion final{% endif %}</small>
+        </div>
+      </div>
+      <div class="metric-row">
+        <div>
+          <strong>Bolsa virtual global</strong>
+          <span>Suma real de granos detectados en las 3 fotos</span>
+        </div>
+        <div class="metric-row__values">
+          <span>{{ summary.global_total_detected }}</span>
+          <small>Margen por foto {{ summary.dynamic_spread_limit }} pts</small>
         </div>
       </div>
     </div>
     {% if summary.lot_projection %}
     <div class="projection-box">
-      Sobre {{ summary.lot_projection.lot_size_kg }} kg del lote, la proyeccion porcentual promedio es:
+      Sobre {{ summary.lot_projection.lot_size_kg }} kg del lote, la proyeccion porcentual global es:
       {% for key, label in category_labels.items() %}
         {{ label }} {{ summary.lot_projection.percentages[key] }}{% if not loop.last %}, {% endif %}
       {% endfor %}.

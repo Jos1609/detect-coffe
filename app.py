@@ -628,6 +628,8 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
     consistent = False
     consistency_message = "Aun faltan pruebas para emitir el resultado final del lote."
     total_variation_ratio = None
+    dynamic_spread_limit = CONSISTENCY_SPREAD_LIMIT
+    consistency_details: list[str] = []
     if ready:
         mean_total = sum(total_counts) / max(1, len(total_counts))
         total_variation_ratio = (
@@ -635,18 +637,35 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
         )
         total_beans = sum(total_counts)
         dynamic_spread_limit = CONSISTENCY_SPREAD_LIMIT * 2.0 if total_beans < 45 else CONSISTENCY_SPREAD_LIMIT
-        
-        consistent = all((variation[key] or 0.0) <= dynamic_spread_limit for key in CATEGORY_LABELS) and (
-            total_variation_ratio <= CONSISTENCY_TOTAL_VARIATION_LIMIT
-        )
+        spread_failures = [
+            f"{CATEGORY_LABELS[key]} ({variation[key]} pts > {round(dynamic_spread_limit, 2)} pts)"
+            for key in CATEGORY_LABELS
+            if (variation[key] or 0.0) > dynamic_spread_limit
+        ]
+        total_variation_failed = total_variation_ratio > CONSISTENCY_TOTAL_VARIATION_LIMIT
+        consistent = not spread_failures and not total_variation_failed
         if consistent:
             consistency_message = (
-                "Las tres pruebas son consistentes. El analisis final del lote se considera confiable."
+                "Las tres pruebas son consistentes con la regla global por suma de granos. "
+                "El analisis final del lote se considera confiable."
             )
         else:
-            consistency_message = (
-                "Las tres pruebas no son suficientemente consistentes. Conviene revisar la toma de muestras "
-                "antes de confiar en este analisis final."
+            if spread_failures:
+                consistency_details.append(
+                    "La dispersion entre fotos excede el margen permitido en: " + ", ".join(spread_failures) + "."
+                )
+            if total_variation_failed:
+                consistency_details.append(
+                    "La variacion del volumen total entre fotos "
+                    f"({round(total_variation_ratio * 100.0, 2)}%) supera el limite relajado de "
+                    f"{round(CONSISTENCY_TOTAL_VARIATION_LIMIT * 100.0, 2)}%."
+                )
+            consistency_message = " ".join(
+                [
+                    "Las tres pruebas no pasaron la validacion de consistencia con la regla global por suma de granos.",
+                    *consistency_details,
+                    "Conviene revisar la toma de muestras antes de confiar en este analisis final.",
+                ]
             )
 
     dominant_category = max(pct_avg.items(), key=lambda item: item[1])[0] if tests_count else None
@@ -667,6 +686,9 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
         "variation": variation,
         "consistent": consistent,
         "consistency_message": consistency_message,
+        "consistency_details": consistency_details,
+        "dynamic_spread_limit": round(dynamic_spread_limit, 2),
+        "global_total_detected": sum(total_counts),
         "dominant_category": dominant_category,
         "total_variation_ratio": round(total_variation_ratio * 100.0, 2) if total_variation_ratio is not None else None,
         "lot_projection": lot_projection,
