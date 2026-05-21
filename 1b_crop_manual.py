@@ -1,5 +1,5 @@
 """
-Herramienta de recorte manual de granos para Café.
+Herramienta de recorte manual de granos.
 
 Uso:
     py 1b_crop_manual.py
@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, filedialog
+from tkinter import messagebox
 
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+from image_io import read_image
+
 INPUT_DIR = Path("data/imagenes")
 OUTPUT_DIR = Path("data/imagenes_crop")
-CLASES = ["sano", "con_broca", "coco"]
-EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+CLASES = ["sano", "panza_blanca", "quebrado"]
+EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".heic", ".heif"}
 TAM_SALIDA = 224
 ZOOM_STEP = 1.25
 ZOOM_MIN = 0.25
@@ -36,8 +38,6 @@ BTN_ACCENT = "#e0c27a"
 
 def redimensionar_cuadrado(img: np.ndarray, tam: int = TAM_SALIDA) -> np.ndarray:
     h, w = img.shape[:2]
-    if h == 0 or w == 0:
-        return np.full((tam, tam, 3), 255, dtype=np.uint8)
     escala = tam / max(h, w)
     nuevo_w = max(1, int(round(w * escala)))
     nuevo_h = max(1, int(round(h * escala)))
@@ -53,13 +53,22 @@ def redimensionar_cuadrado(img: np.ndarray, tam: int = TAM_SALIDA) -> np.ndarray
 class AppRecorte(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Mesa de Recorte de Café ✂️")
+        self.title("Mesa de Recorte de Arroz")
         self.geometry("1100x760")
         self.configure(bg=APP_BG)
 
-        self.input_dir = INPUT_DIR
         self.lista_imagenes: list[tuple[str, Path]] = []
-        self._escanear_carpeta(self.input_dir)
+        for clase in CLASES:
+            carpeta = INPUT_DIR / clase
+            if carpeta.exists():
+                for archivo in sorted(carpeta.glob("*")):
+                    if archivo.is_file() and archivo.suffix.lower() in EXTS:
+                        self.lista_imagenes.append((clase, archivo))
+
+        if not self.lista_imagenes:
+            messagebox.showerror("Error", f"No se encontraron imagenes en {INPUT_DIR}")
+            self.destroy()
+            return
 
         self.indice_actual = 0
         self.img_cv: np.ndarray | None = None
@@ -74,11 +83,7 @@ class AppRecorte(tk.Tk):
         self.cur_y = None
 
         self._crear_ui()
-        
-        if self.lista_imagenes:
-            self._cargar_imagen()
-        else:
-            self.lbl_info.config(text="Por favor, selecciona una carpeta para comenzar...")
+        self._cargar_imagen()
 
         self.bind("<Return>", lambda e: self._guardar_recorte())
         self.bind("<space>", lambda e: self._siguiente())
@@ -88,45 +93,14 @@ class AppRecorte(tk.Tk):
         self.bind("0", lambda e: self._reset_zoom())
         self.bind("<Control-MouseWheel>", self._on_ctrl_mousewheel)
 
-    def _escanear_carpeta(self, ruta_carpeta: Path):
-        self.lista_imagenes = []
-        for clase in CLASES:
-            carpeta = ruta_carpeta / clase
-            if carpeta.exists():
-                for archivo in sorted(carpeta.glob("*")):
-                    if archivo.is_file() and archivo.suffix.lower() in EXTS:
-                        self.lista_imagenes.append((clase, archivo))
-
-    def _seleccionar_carpeta(self):
-        carpeta = filedialog.askdirectory(
-            title="Selecciona la carpeta raíz con subcarpetas (sano, con_broca, coco)",
-            initialdir=str(self.input_dir if self.input_dir.exists() else Path.cwd()),
-            mustexist=True,
-        )
-        if not carpeta:
-            return
-
-        self.input_dir = Path(carpeta)
-        self._escanear_carpeta(self.input_dir)
-
-        if not self.lista_imagenes:
-            messagebox.showwarning(
-                "Sin imágenes válidas",
-                f"No se encontraron subcarpetas (sano, con_broca, coco) con fotos en:\n{carpeta}"
-            )
-            return
-
-        self.indice_actual = 0
-        self._cargar_imagen()
-
     def _crear_ui(self):
         top = tk.Frame(self, bg=TOP_BG, padx=24, pady=16)
         top.pack(fill="x")
 
         titulo = tk.Frame(top, bg=TOP_BG)
         titulo.pack(side="left")
-        tk.Label(titulo, text="Mesa de Recorte de Café", font=("Georgia", 18, "bold"), bg=TOP_BG, fg=TEXT_LIGHT).pack(anchor="w")
-        tk.Label(titulo, text="Preparacion de muestras para entrenamiento de cafe", font=("Segoe UI", 10), bg=TOP_BG, fg=TEXT_SOFT).pack(anchor="w")
+        tk.Label(titulo, text="Tablero de Recorte", font=("Georgia", 18, "bold"), bg=TOP_BG, fg=TEXT_LIGHT).pack(anchor="w")
+        tk.Label(titulo, text="Preparacion de muestras para entrenamiento", font=("Segoe UI", 10), bg=TOP_BG, fg=TEXT_SOFT).pack(anchor="w")
 
         estado = tk.Frame(top, bg="#526654", padx=14, pady=10)
         estado.pack(side="left", padx=18)
@@ -137,15 +111,11 @@ class AppRecorte(tk.Tk):
 
         acciones = tk.Frame(top, bg=TOP_BG)
         acciones.pack(side="right")
-        
-        # Botón para seleccionar carpeta interactivamente
-        tk.Button(acciones, text="Abrir carpeta 📂", command=self._seleccionar_carpeta, bg=BTN_ACCENT, fg="#2f241d", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2").pack(side="left", padx=8)
-        
-        tk.Button(acciones, text="Guardar", command=self._guardar_recorte, bg=BTN_PRIMARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2").pack(side="left", padx=4)
-        tk.Button(acciones, text="Saltar", command=self._siguiente, bg=BTN_MUTED, fg="white", font=("Segoe UI", 10), relief="flat", cursor="hand2").pack(side="left", padx=4)
-        tk.Button(acciones, text="Zoom -", command=lambda: self._ajustar_zoom(1 / ZOOM_STEP), bg=BTN_MUTED, fg="white", font=("Segoe UI", 10), relief="flat", cursor="hand2").pack(side="left", padx=4)
-        tk.Button(acciones, text="Ajustar", command=self._reset_zoom, bg=BTN_MUTED, fg="white", font=("Segoe UI", 10), relief="flat", cursor="hand2").pack(side="left", padx=4)
-        tk.Button(acciones, text="Zoom +", command=lambda: self._ajustar_zoom(ZOOM_STEP), bg=BTN_SECONDARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat", cursor="hand2").pack(side="left", padx=4)
+        tk.Button(acciones, text="Guardar", command=self._guardar_recorte, bg=BTN_PRIMARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat").pack(side="left", padx=4)
+        tk.Button(acciones, text="Saltar", command=self._siguiente, bg=BTN_MUTED, fg="white", font=("Segoe UI", 10), relief="flat").pack(side="left", padx=4)
+        tk.Button(acciones, text="Zoom -", command=lambda: self._ajustar_zoom(1 / ZOOM_STEP), bg=BTN_MUTED, fg="white", font=("Segoe UI", 10), relief="flat").pack(side="left", padx=4)
+        tk.Button(acciones, text="Ajustar", command=self._reset_zoom, bg=BTN_ACCENT, fg="#2f241d", font=("Segoe UI", 10, "bold"), relief="flat").pack(side="left", padx=4)
+        tk.Button(acciones, text="Zoom +", command=lambda: self._ajustar_zoom(ZOOM_STEP), bg=BTN_SECONDARY, fg="white", font=("Segoe UI", 10, "bold"), relief="flat").pack(side="left", padx=4)
 
         ayuda = tk.Frame(self, bg=APP_BG, padx=20, pady=8)
         ayuda.pack(fill="x")
@@ -178,13 +148,13 @@ class AppRecorte(tk.Tk):
     def _cargar_imagen(self):
         if self.indice_actual >= len(self.lista_imagenes):
             messagebox.showinfo("Terminado", "Has revisado todas las imagenes.")
-            self.lbl_info.config(text="Fin del catálogo de imágenes.")
+            self.destroy()
             return
 
         clase, ruta = self.lista_imagenes[self.indice_actual]
         self.lbl_info.config(text=f"{clase.upper()} | Imagen {self.indice_actual + 1} de {len(self.lista_imagenes)} | {ruta.name}")
 
-        self.img_cv = cv2.imread(str(ruta))
+        self.img_cv = read_image(ruta)
         if self.img_cv is None:
             self._siguiente()
             return
@@ -261,9 +231,6 @@ class AppRecorte(tk.Tk):
         self.cur_x, self.cur_y = self._canvas_point(event)
 
     def _guardar_recorte(self):
-        if not self.lista_imagenes or self.indice_actual >= len(self.lista_imagenes):
-            return
-
         clase, ruta = self.lista_imagenes[self.indice_actual]
         if not self.rect_id or self.start_x is None or self.cur_x is None:
             messagebox.showwarning("Advertencia", "Dibuja un rectangulo primero sobre el grano.")

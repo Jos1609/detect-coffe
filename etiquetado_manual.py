@@ -1,9 +1,9 @@
 """
-Herramienta de etiquetado manual para granos mezclados de Café.
+Herramienta de etiquetado manual para granos mezclados.
 
 Uso:
-    python 4_label_manual.py
-    python 4_label_manual.py --input-dir data/nuevas_fotos
+    python etiquetado_manual.py
+    python etiquetado_manual.py --input-dir data/nuevas_fotos
 """
 
 from __future__ import annotations
@@ -19,15 +19,16 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+from image_io import read_image
 import detector_ia
 
-CLASES = ["sano", "con_broca", "coco"]
+CLASES = ["sano", "panza_blanca", "quebrado"]
 COLORES = {
-    "sano": "#5b8c5a",       # Verde Oliva Muted
-    "con_broca": "#c9784a",  # Terracota/Rojo Muted
-    "coco": "#e0c27a",       # Dorado Muted
+    "sano": "#5b8c5a",
+    "panza_blanca": "#c9784a",
+    "quebrado": "#8b8178",
 }
-EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".heic", ".heif"}
 TAM_RECORTE = 224
 MIN_LADO_CAJA = 8
 PADDING_RECORTE = 0.1
@@ -151,7 +152,7 @@ def listar_imagenes(base_dir: Path) -> list[Path]:
 class AppEtiquetado(tk.Tk):
     def __init__(self, input_dir: Path, output_dir: Path):
         super().__init__()
-        self.title("Mesa de Etiquetado de Café ✂️")
+        self.title("Mesa de Etiquetado de Arroz")
         self.geometry("1380x860")
         self.minsize(1180, 760)
         self.configure(bg=APP_BG)
@@ -199,8 +200,8 @@ class AppEtiquetado(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._al_cerrar)
 
         self.bind("1", lambda e: self._cambiar_clase("sano"))
-        self.bind("2", lambda e: self._cambiar_clase("con_broca"))
-        self.bind("3", lambda e: self._cambiar_clase("coco"))
+        self.bind("2", lambda e: self._cambiar_clase("panza_blanca"))
+        self.bind("3", lambda e: self._cambiar_clase("quebrado"))
         self.bind("<Control-z>", lambda e: self._deshacer())
         self.bind("<Delete>", lambda e: self._deshacer())
         self.bind("<BackSpace>", lambda e: self._deshacer())
@@ -223,9 +224,9 @@ class AppEtiquetado(tk.Tk):
 
         marca = tk.Frame(top, bg=TOP_BG)
         marca.pack(side="left")
-        self.lbl_titulo = tk.Label(marca, text="Cuaderno de Café", font=("Georgia", 20, "bold"), bg=TOP_BG, fg="#f7f3eb")
+        self.lbl_titulo = tk.Label(marca, text="Cuaderno de Arroz", font=("Georgia", 20, "bold"), bg=TOP_BG, fg="#f7f3eb")
         self.lbl_titulo.pack(anchor="w")
-        tk.Label(marca, text="Etiquetado de lotes de cafe y revision visual", font=("Segoe UI", 10), bg=TOP_BG, fg="#d7e3d8").pack(anchor="w")
+        tk.Label(marca, text="Etiquetado de lotes y revision visual", font=("Segoe UI", 10), bg=TOP_BG, fg="#d7e3d8").pack(anchor="w")
 
         estado_box = tk.Frame(top, bg="#355848", padx=16, pady=10)
         estado_box.pack(side="left", padx=24)
@@ -386,7 +387,7 @@ class AppEtiquetado(tk.Tk):
             return
 
         self.ruta_actual = self.lista_imagenes[self.indice_actual]
-        self.img_cv = cv2.imread(str(self.ruta_actual))
+        self.img_cv = read_image(self.ruta_actual)
         if self.img_cv is None:
             messagebox.showwarning("Imagen invalida", f"No se pudo abrir:\n{self.ruta_actual}")
             self._mover_indice(1)
@@ -526,6 +527,7 @@ class AppEtiquetado(tk.Tk):
             
             # Guardamos el inicio por si en el futuro queremos permitir mover la caja
             self.start_x, self.start_y = cx, cy
+            # Importante: No creamos rect_temp aquí, para que no se dibuje una caja nueva al hacer click en una existente
             return
 
         # Si hace click en el vacío, deseleccionamos y empezamos a dibujar una caja nueva
@@ -583,6 +585,7 @@ class AppEtiquetado(tk.Tk):
 
         self.anotaciones = []
         try:
+            # Si el modelo IA es YOLO, espera BGR
             detecciones = detector_ia.predecir_detecciones(self.modelos_ia, self.img_cv, detector_ia.CONF_MINIMA)
             for det in detecciones:
                 clase = det["clase"]
@@ -606,6 +609,10 @@ class AppEtiquetado(tk.Tk):
         # Rotar anotaciones
         nuevas = []
         for ann in self.anotaciones:
+            # Nueva x1 = h - vieja y2
+            # Nueva y1 = vieja x1
+            # Nueva x2 = h - vieja y1
+            # Nueva y2 = vieja x2
             nx1 = h - ann.y2
             ny1 = ann.x1
             nx2 = h - ann.y1
@@ -700,11 +707,13 @@ class AppEtiquetado(tk.Tk):
                 bh = (ann.y2 - ann.y1) / h
                 lineas.append(f"{clase_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
 
-            # 2. SOLO GUARDAR SI HAY ANOTACIONES
+            # 2. SOLO GUARDAR SI HAY ANOTACIONES (o si el usuario quiere guardar una imagen vacía explícitamente)
+            # Para evitar archivos de 0 bytes por error de carga
             if not lineas and not self.anotaciones:
+                # Si no hay nada, no sobreescribimos el archivo existente con basura
                 return
 
-            # 3. Escribir etiquetas
+            # 3. Escribir etiquetas primero (prioridad máxima)
             destino_lbl = self.labels_out / f"{base}.txt"
             destino_lbl.parent.mkdir(parents=True, exist_ok=True)
             destino_lbl.write_text("\n".join(lineas), encoding="utf-8")
@@ -715,7 +724,7 @@ class AppEtiquetado(tk.Tk):
             if not destino_img.exists():
                 shutil.copy2(self.ruta_actual, destino_img)
 
-            # 5. Exportar recortes
+            # 5. Exportar recortes (limpiando viejos primero)
             for archivo in self.crops_out.rglob(f"{base}__*.jpg"):
                 try: archivo.unlink()
                 except: pass

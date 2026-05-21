@@ -22,7 +22,7 @@ import detector_ia
 SOURCE_IMAGES = Path("data/etiquetado_manual/images")
 SOURCE_LABELS = Path("data/etiquetado_manual/labels")
 VALID_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-CLASES = ["sano", "con_broca", "coco"]
+CLASES = ["sano", "panza_blanca", "quebrado"]
 REPORT_PATH = Path("web/storage/eval_detect_report.json")
 
 

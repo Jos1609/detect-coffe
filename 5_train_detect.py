@@ -7,7 +7,7 @@ Entrena un detector usando fotos completas con varios granos y labels YOLO:
   data/etiquetado_manual/labels
 
 Salida:
-  modelo_cafe_detect.pt
+  modelo_arroz_detect.pt
 
 Ejemplos:
   python 5_train_detect.py
@@ -46,7 +46,7 @@ DATASET_LABELS = DATASET_DIR / "labels"
 DATASET_YAML = DATASET_DIR / "dataset.yaml"
 SUMMARY_PATH = DATASET_DIR / "summary.json"
 
-CLASES = ["sano", "con_broca", "coco"]
+CLASES = ["sano", "panza_blanca", "quebrado"]
 VALID_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 DEFAULT_VAL_SIZE = 0.15
 DEFAULT_TEST_SIZE = 0.15
@@ -54,7 +54,7 @@ DEFAULT_EPOCHS = 80
 DEFAULT_IMGSZ = 960
 DEFAULT_BATCH = 4
 DEFAULT_MODEL = "yolov8n.pt"
-DEFAULT_RUN_NAME = "cafe_detector_ia"
+DEFAULT_RUN_NAME = "arroz_detector_ia"
 DEFAULT_SEED = 42
 
 
@@ -258,7 +258,7 @@ def preparar_dataset(args):
 
 def entrenar(args):
     print("=" * 60)
-    print("  ENTRENAMIENTO YOLO DETECCION - GRANOS DE CAFE")
+    print("  ENTRENAMIENTO YOLO DETECCION - GRANOS DE ARROZ")
     print("=" * 60)
     print(f"  Base model : {args.base_model}")
     print(f"  Epocas     : {args.epochs}")
@@ -309,8 +309,8 @@ def entrenar(args):
         raise RuntimeError("No se encontro best.pt del detector.")
 
     mejor_modelo = posibles[-1]
-    shutil.copy2(mejor_modelo, "modelo_cafe_detect.pt")
-    print(f"\nModelo detector guardado en modelo_cafe_detect.pt desde {mejor_modelo}")
+    shutil.copy2(mejor_modelo, "modelo_arroz_detect.pt")
+    print(f"\nModelo detector guardado en modelo_arroz_detect.pt desde {mejor_modelo}")
 
 
 def main():

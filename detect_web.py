@@ -1,37 +1,28 @@
 """
-Deteccion web de granos de cafe.
+Deteccion web de granos de arroz.
 
 Uso:
     python detect_web.py --input in.jpg --output-json out.json --output-image out.jpg
 """
 
 import argparse
+import base64
 import json
 import os
-import sys
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
 import detector_ia
-
-def _runtime_root() -> Path:
-    if "CAFE_APP_ROOT" in os.environ:
-        return Path(os.environ["CAFE_APP_ROOT"]).resolve()
-    if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-    return Path(__file__).resolve().parent
-
-
-RUNTIME_ROOT = _runtime_root()
+import image_io
 
 if "YOLO_CONFIG_DIR" not in os.environ:
-    os.environ["YOLO_CONFIG_DIR"] = str((RUNTIME_ROOT / "web" / "storage").resolve())
+    os.environ["YOLO_CONFIG_DIR"] = str(Path(__file__).resolve().parent / "web" / "storage")
 
 from ultralytics import YOLO
 
-MODELO_PATH = RUNTIME_ROOT / "modelo_cafe.pt"
+MODELO_PATH = "modelo_arroz.pt"
 MIN_AREA_GRANO = 700
 MAX_AREA_FRAC = 0.60
 SUPPLEMENT_MIN_CONF = 0.55
@@ -40,14 +31,14 @@ SUPPLEMENT_MAX_EXTRA = 6
 
 COLORES_BGR = {
     "sano": (50, 205, 50),
-    "con_broca": (0, 60, 255),
-    "coco": (200, 200, 200),
+    "panza_blanca": (0, 60, 255),
+    "quebrado": (200, 200, 200),
 }
 
 ETIQUETAS = {
     "sano": "SANO",
-    "con_broca": "BROCA",
-    "coco": "COCO",
+    "panza_blanca": "PANZA BLANCA",
+    "quebrado": "QUEBRADO",
 }
 
 
@@ -217,9 +208,8 @@ def clasificar_recorte(model, frame, x, y, w, h):
     probs = results[0].probs
     clase_id = int(probs.top1)
     confianza = float(probs.top1conf)
-    clase_str = classifier.names[clase_id]
+    clase_str = model.names[clase_id]
     return clase_str, confianza
-
 
 
 def calcular_iou_xyxy(box_a, box_b):
@@ -272,36 +262,6 @@ def suplementar_detecciones(
     return adicionales[:limite]
 
 
-def analizar_imagen(model, image_path: Path, conf_min: float):
-    frame = cv2.imread(str(image_path))
-    if frame is None:
-        raise RuntimeError("No se pudo leer la imagen de entrada.")
-
-    alto, ancho = frame.shape[:2]
-    if ancho > 1920 or alto > 1080:
-        escala = min(1920 / ancho, 1080 / alto)
-        frame = cv2.resize(frame, (0, 0), fx=escala, fy=escala)
-
-    conteos = {"sano": 0, "con_broca": 0, "coco": 0}
-    confs_validas = []
-    granos = detectar_granos(frame)
-
-    for (x, y, w, h) in granos:
-        clase, conf = clasificar_recorte(model, frame, x, y, w, h)
-        if clase is None or conf < conf_min:
-            cv2.rectangle(frame, (x, y), (x + w, y + h), (80, 80, 80), 2)
-            continue
-
-        color = COLORES_BGR.get(clase, (200, 200, 200))
-        cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
-
-        conteos[clase] += 1
-        confs_validas.append(conf)
-
-    promedio = float(sum(confs_validas) / len(confs_validas)) if confs_validas else 0.0
-    return frame, conteos, promedio
-
-
 def elegir_mejor_resultado(resultado_detect, resultado_legacy):
     frame_det, conteos_det, promedio_det = resultado_detect
     frame_leg, conteos_leg, promedio_leg = resultado_legacy
@@ -323,10 +283,8 @@ def elegir_mejor_resultado(resultado_detect, resultado_legacy):
     return frame_det, conteos_det, promedio_det, "detect_hybrid"
 
 
-def procesar_archivo(
-    input_path: Path,
-    output_json: Path,
-    output_image: Path,
+def procesar_frame(
+    frame: np.ndarray,
     sample_id: str = "",
     sample_code: str = "",
     producer_name: str = "",
@@ -338,16 +296,17 @@ def procesar_archivo(
     model, model_mode = (model, model_mode) if model is not None and model_mode is not None else detector_ia.cargar_modelo()
     selected_mode = model_mode
 
+    if frame is None:
+        raise RuntimeError("No se pudo leer la imagen de entrada.")
+
+    alto, ancho = frame.shape[:2]
+    if ancho > 1920 or alto > 1080:
+        escala = min(1920 / ancho, 1080 / alto)
+        frame = cv2.resize(frame, (0, 0), fx=escala, fy=escala)
+
     if str(model_mode).startswith("detect") or str(model_mode) == "hybrid":
-        frame = cv2.imread(str(input_path))
-        if frame is None:
-            raise RuntimeError("No se pudo leer la imagen de entrada.")
-        alto, ancho = frame.shape[:2]
-        if ancho > 1920 or alto > 1080:
-            escala = min(1920 / ancho, 1080 / alto)
-            frame = cv2.resize(frame, (0, 0), fx=escala, fy=escala)
         detecciones_det = detector_ia.predecir_detecciones(model, frame.copy(), confidence)
-        frame, conteos, confs_validas = detector_ia.resumir_detecciones(frame.copy(), detecciones_det)
+        frame_annotated, conteos, confs_validas = detector_ia.resumir_detecciones(frame.copy(), detecciones_det)
         promedio = float(sum(confs_validas) / len(confs_validas)) if confs_validas else 0.0
         detecciones_payload = [
             {
@@ -361,12 +320,8 @@ def procesar_archivo(
             for det in detecciones_det
         ]
     else:
-        frame, conteos, promedio = analizar_imagen(model, input_path, confidence)
+        frame_annotated, conteos, promedio = analizar_imagen(model, frame, confidence)
         detecciones_payload = []
-
-    output_image.parent.mkdir(parents=True, exist_ok=True)
-    output_json.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(output_image), frame)
 
     payload = {
         "sample_id": sample_id,
@@ -380,14 +335,90 @@ def procesar_archivo(
         "total_detected": int(sum(conteos.values())),
         "average_confidence": promedio,
         "detections": detecciones_payload,
-        "preview_image": str(output_image.resolve()),
-        "result_saved": True,
+        "result_saved": False,
     }
+    return payload, frame_annotated
+
+
+def analizar_imagen(model, image_input, conf_min: float):
+    if isinstance(image_input, np.ndarray):
+        frame = image_input.copy()
+    else:
+        frame = image_io.read_image(image_input)
+    if frame is None:
+        raise RuntimeError("No se pudo leer la imagen de entrada.")
+
+    alto, ancho = frame.shape[:2]
+    if ancho > 1920 or alto > 1080:
+        escala = min(1920 / ancho, 1080 / alto)
+        frame = cv2.resize(frame, (0, 0), fx=escala, fy=escala)
+
+    conteos = {"sano": 0, "panza_blanca": 0, "quebrado": 0}
+    confs_validas = []
+    granos = detectar_granos(frame)
+
+    for (x, y, w, h) in granos:
+        clase, conf = clasificar_recorte(model, frame, x, y, w, h)
+        if clase is None or conf < conf_min:
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (80, 80, 80), 2)
+            continue
+
+        color = COLORES_BGR.get(clase, (200, 200, 200))
+        label = f"{ETIQUETAS.get(clase, clase)} {conf:.0%}"
+        cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        ty = max(y - 5, th + 5)
+        cv2.rectangle(frame, (x, ty - th - 4), (x + tw + 4, ty + 2), color, -1)
+        cv2.putText(frame, label, (x + 2, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+
+        conteos[clase] += 1
+        confs_validas.append(conf)
+
+    promedio = float(sum(confs_validas) / len(confs_validas)) if confs_validas else 0.0
+    return frame, conteos, promedio
+
+
+def frame_to_data_url(frame: np.ndarray, quality: int = 82) -> str:
+    ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise RuntimeError("No se pudo codificar la imagen procesada.")
+    return "data:image/jpeg;base64," + base64.b64encode(encoded.tobytes()).decode("ascii")
+
+
+def procesar_archivo(
+    input_path: Path,
+    output_json: Path,
+    output_image: Path,
+    sample_id: str = "",
+    sample_code: str = "",
+    producer_name: str = "",
+    source: str = "web",
+    confidence: float = detector_ia.CONF_MINIMA,
+    model=None,
+    model_mode: str | None = None,
+):
+    frame = image_io.read_image(input_path)
+    result_payload, frame = procesar_frame(
+        frame=frame,
+        sample_id=sample_id,
+        sample_code=sample_code,
+        producer_name=producer_name,
+        source=source,
+        confidence=confidence,
+        model=model,
+        model_mode=model_mode,
+    )
+
+    output_image.parent.mkdir(parents=True, exist_ok=True)
+    output_json.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(output_image), frame)
+    result_payload["preview_image"] = str(output_image.resolve())
+    result_payload["result_saved"] = True
 
     with output_json.open("w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
+        json.dump(result_payload, fh, ensure_ascii=False, indent=2)
 
-    return payload
+    return result_payload
 
 
 def main():

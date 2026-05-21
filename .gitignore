@@ -4,12 +4,14 @@ __pycache__/
 *.pyd
 build/
 dist/
+dist - copia/
 
 data/
 runs/
 web/storage/
 
 modelo_cafe.pt
+modelo_arroz.pt
 yolov8n-cls.pt
 
 captura_*.jpg
