@@ -611,6 +611,7 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
     tests_count = len(tests)
     ready = tests_count == MAX_TESTS_PER_LOT
     counts_avg = {key: 0.0 for key in CATEGORY_LABELS}
+    counts_total = {key: 0 for key in CATEGORY_LABELS}
     pct_avg = {key: 0.0 for key in CATEGORY_LABELS}
     variation = {key: None for key in CATEGORY_LABELS}
     total_counts = [int(test["total_detected"]) for test in tests]
@@ -620,34 +621,20 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
             field_name = {"sano": "sano_count", "con_broca": "broca_count", "coco": "coco_count"}[key]
             counts_values = [int(test[field_name]) for test in tests]
             pct_values = [float(test["percentages"][key]) for test in tests]
+            counts_total[key] = sum(counts_values)
             counts_avg[key] = round(sum(counts_values) / tests_count, 2)
             global_total = sum(total_counts)
             pct_avg[key] = percentage(sum(counts_values), global_total) if global_total > 0 else 0.0
             variation[key] = round(max(pct_values) - min(pct_values), 2)
 
     consistent = False
-    consistency_message = "Aun faltan pruebas para emitir el resultado final del lote."
+    consistency_message = "Aun faltan pruebas para completar el porcentaje final del lote."
     total_variation_ratio = None
     if ready:
-        mean_total = sum(total_counts) / max(1, len(total_counts))
-        total_variation_ratio = (
-            (max(total_counts) - min(total_counts)) / mean_total if mean_total else 0.0
+        consistent = True
+        consistency_message = (
+            "Porcentaje final calculado con la suma total de granos detectados en las 3 fotos."
         )
-        total_beans = sum(total_counts)
-        dynamic_spread_limit = CONSISTENCY_SPREAD_LIMIT * 2.0 if total_beans < 45 else CONSISTENCY_SPREAD_LIMIT
-        
-        consistent = all((variation[key] or 0.0) <= dynamic_spread_limit for key in CATEGORY_LABELS) and (
-            total_variation_ratio <= CONSISTENCY_TOTAL_VARIATION_LIMIT
-        )
-        if consistent:
-            consistency_message = (
-                "Las tres pruebas son consistentes. El analisis final del lote se considera confiable."
-            )
-        else:
-            consistency_message = (
-                "Las tres pruebas no son suficientemente consistentes. Conviene revisar la toma de muestras "
-                "antes de confiar en este analisis final."
-            )
 
     dominant_category = max(pct_avg.items(), key=lambda item: item[1])[0] if tests_count else None
     lot_projection = None
@@ -663,6 +650,7 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
         "tests_progress": f"{tests_count}/{MAX_TESTS_PER_LOT}",
         "ready": ready,
         "counts_avg": counts_avg,
+        "counts_total": counts_total,
         "percentages_avg": pct_avg,
         "variation": variation,
         "consistent": consistent,
