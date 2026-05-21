@@ -611,6 +611,7 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
     tests_count = len(tests)
     ready = tests_count == MAX_TESTS_PER_LOT
     counts_avg = {key: 0.0 for key in CATEGORY_LABELS}
+    counts_total = {key: 0 for key in CATEGORY_LABELS}
     pct_avg = {key: 0.0 for key in CATEGORY_LABELS}
     variation = {key: None for key in CATEGORY_LABELS}
     total_counts = [int(test["total_detected"]) for test in tests]
@@ -620,53 +621,22 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
             field_name = {"sano": "sano_count", "con_broca": "broca_count", "coco": "coco_count"}[key]
             counts_values = [int(test[field_name]) for test in tests]
             pct_values = [float(test["percentages"][key]) for test in tests]
+            counts_total[key] = sum(counts_values)
             counts_avg[key] = round(sum(counts_values) / tests_count, 2)
             global_total = sum(total_counts)
             pct_avg[key] = percentage(sum(counts_values), global_total) if global_total > 0 else 0.0
             variation[key] = round(max(pct_values) - min(pct_values), 2)
 
     consistent = False
-    consistency_message = "Aun faltan pruebas para emitir el resultado final del lote."
+    consistency_message = "Aun faltan pruebas para completar el porcentaje final del lote."
     total_variation_ratio = None
     dynamic_spread_limit = CONSISTENCY_SPREAD_LIMIT
     consistency_details: list[str] = []
     if ready:
-        mean_total = sum(total_counts) / max(1, len(total_counts))
-        total_variation_ratio = (
-            (max(total_counts) - min(total_counts)) / mean_total if mean_total else 0.0
+        consistent = True
+        consistency_message = (
+            "Porcentaje final calculado con la suma total de granos detectados en las 3 fotos."
         )
-        total_beans = sum(total_counts)
-        dynamic_spread_limit = CONSISTENCY_SPREAD_LIMIT * 2.0 if total_beans < 45 else CONSISTENCY_SPREAD_LIMIT
-        spread_failures = [
-            f"{CATEGORY_LABELS[key]} ({variation[key]} pts > {round(dynamic_spread_limit, 2)} pts)"
-            for key in CATEGORY_LABELS
-            if (variation[key] or 0.0) > dynamic_spread_limit
-        ]
-        total_variation_failed = total_variation_ratio > CONSISTENCY_TOTAL_VARIATION_LIMIT
-        consistent = not spread_failures and not total_variation_failed
-        if consistent:
-            consistency_message = (
-                "Las tres pruebas son consistentes con la regla global por suma de granos. "
-                "El analisis final del lote se considera confiable."
-            )
-        else:
-            if spread_failures:
-                consistency_details.append(
-                    "La dispersion entre fotos excede el margen permitido en: " + ", ".join(spread_failures) + "."
-                )
-            if total_variation_failed:
-                consistency_details.append(
-                    "La variacion del volumen total entre fotos "
-                    f"({round(total_variation_ratio * 100.0, 2)}%) supera el limite relajado de "
-                    f"{round(CONSISTENCY_TOTAL_VARIATION_LIMIT * 100.0, 2)}%."
-                )
-            consistency_message = " ".join(
-                [
-                    "Las tres pruebas no pasaron la validacion de consistencia con la regla global por suma de granos.",
-                    *consistency_details,
-                    "Conviene revisar la toma de muestras antes de confiar en este analisis final.",
-                ]
-            )
 
     dominant_category = max(pct_avg.items(), key=lambda item: item[1])[0] if tests_count else None
     lot_projection = None
@@ -682,6 +652,7 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
         "tests_progress": f"{tests_count}/{MAX_TESTS_PER_LOT}",
         "ready": ready,
         "counts_avg": counts_avg,
+        "counts_total": counts_total,
         "percentages_avg": pct_avg,
         "variation": variation,
         "consistent": consistent,

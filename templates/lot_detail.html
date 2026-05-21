@@ -123,10 +123,10 @@
     <div class="panel__header">
       <div>
         <h3>Resumen del analisis</h3>
-        <p>Porcentaje global por suma de granos, variacion entre fotos y consistencia final del lote.</p>
+        <p>Porcentaje final del lote calculado con la suma total de granos de las 3 fotos.</p>
       </div>
     </div>
-    <div class="analysis-state {% if summary.ready and summary.consistent %}analysis-state--good{% elif summary.ready %}analysis-state--warn{% endif %}">
+    <div class="analysis-state {% if summary.ready %}analysis-state--good{% endif %}">
       {{ summary.consistency_message }}
     </div>
     <div class="metrics-stack">
@@ -134,22 +134,22 @@
       <div class="metric-row">
         <div>
           <strong>{{ label }}</strong>
-          <span>Promedio {{ summary.counts_avg[key] }} granos detectados</span>
+          <span>Total sumado de las 3 fotos</span>
         </div>
         <div class="metric-row__values">
           <span>{{ summary.percentages_avg[key] }}%</span>
-          <small>Variacion {{ summary.variation[key] if summary.variation[key] is not none else '--' }} pts</small>
+          <small>{{ summary.counts_total[key] }} granos</small>
         </div>
       </div>
       {% endfor %}
       <div class="metric-row">
         <div>
           <strong>Pruebas registradas</strong>
-          <span>Control obligatorio por lote</span>
+          <span>Fotos procesadas del lote</span>
         </div>
         <div class="metric-row__values">
           <span>{{ summary.tests_progress }}</span>
-          <small>{% if summary.total_variation_ratio is not none %}Variacion total {{ summary.total_variation_ratio }}% de un limite de 60.0%{% else %}Aun sin variacion final{% endif %}</small>
+          <small>{% if summary.ready %}Resultado final listo{% else %}Faltan fotos por procesar{% endif %}</small>
         </div>
       </div>
       <div class="metric-row">
@@ -159,7 +159,7 @@
         </div>
         <div class="metric-row__values">
           <span>{{ summary.global_total_detected }}</span>
-          <small>Margen por foto {{ summary.dynamic_spread_limit }} pts</small>
+          <small>Total combinado del lote</small>
         </div>
       </div>
     </div>
