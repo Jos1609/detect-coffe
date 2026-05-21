@@ -50,7 +50,7 @@ CREDENTIALS_FILE = STORAGE_DIR / "credenciales_iniciales.txt"
 ALLOWED_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 MAX_TESTS_PER_LOT = 3
 CONSISTENCY_SPREAD_LIMIT = 12.0
-CONSISTENCY_TOTAL_VARIATION_LIMIT = 0.35
+CONSISTENCY_TOTAL_VARIATION_LIMIT = 0.60
 
 CATEGORY_LABELS = {
     "sano": "Sano",
@@ -621,7 +621,8 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
             counts_values = [int(test[field_name]) for test in tests]
             pct_values = [float(test["percentages"][key]) for test in tests]
             counts_avg[key] = round(sum(counts_values) / tests_count, 2)
-            pct_avg[key] = round(sum(pct_values) / tests_count, 2)
+            global_total = sum(total_counts)
+            pct_avg[key] = percentage(sum(counts_values), global_total) if global_total > 0 else 0.0
             variation[key] = round(max(pct_values) - min(pct_values), 2)
 
     consistent = False
@@ -632,7 +633,10 @@ def compute_lot_summary(lot_id: int, tests: list[dict[str, Any]] | None = None) 
         total_variation_ratio = (
             (max(total_counts) - min(total_counts)) / mean_total if mean_total else 0.0
         )
-        consistent = all((variation[key] or 0.0) <= CONSISTENCY_SPREAD_LIMIT for key in CATEGORY_LABELS) and (
+        total_beans = sum(total_counts)
+        dynamic_spread_limit = CONSISTENCY_SPREAD_LIMIT * 2.0 if total_beans < 45 else CONSISTENCY_SPREAD_LIMIT
+        
+        consistent = all((variation[key] or 0.0) <= dynamic_spread_limit for key in CATEGORY_LABELS) and (
             total_variation_ratio <= CONSISTENCY_TOTAL_VARIATION_LIMIT
         )
         if consistent:
